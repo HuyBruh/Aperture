@@ -108,6 +108,20 @@ impl ConfigFile {
         Ok(Self::default())
     }
 
+    /// First start of a fresh package: when there is no trofeo.conf next to the program,
+    /// copy `defaults/trofeo.conf` there. Packages ship the default only under `defaults/`,
+    /// so unpacking or updating over an installation never replaces the user's file.
+    pub fn seed_default() {
+        let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+        if FILE_NAMES.iter().any(|n| dir.join(n).is_file()) {
+            return;
+        }
+        let default = dir.join("defaults").join("trofeo.conf");
+        if default.is_file() {
+            let _ = std::fs::copy(&default, dir.join("trofeo.conf"));
+        }
+    }
+
     /// Path of the file `load` would read right now (for hot reload).
     pub fn find_path(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(p) = explicit {

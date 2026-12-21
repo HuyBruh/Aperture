@@ -1,0 +1,5 @@
+# Aperture: lets the logged-in user drive the Thermalright Trofeo Vision 9.16" LCD
+# (USB 0416:5408 / 0416:5409) without root. Installed by install.sh to
+# /etc/udev/rules.d/99-aperture-lcd.rules.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0416", ATTR{idProduct}=="5408", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0416", ATTR{idProduct}=="5409", MODE="0660", TAG+="uaccess"

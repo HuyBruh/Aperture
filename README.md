@@ -4,6 +4,11 @@
 
 <p align="center"><a href="#the-collection">The collection</a> Â· <a href="#get-started">Get started</a> Â· <a href="docs/CONFIGURATION.md">Configuration</a> Â· <a href="docs/DEVELOPMENT.md">Build & contribute</a></p>
 
+## New in 4.3.1
+
+- **Linux.** A package for Arch, CachyOS and other x86_64 distributions with a one-command installer (udev rule, fan driver, systemd user service, app menu). The settings app runs natively on Wayland and X11.
+- The Windows updater keeps your `trofeo.conf` in every case.
+
 ## New in 4.3
 
 - **See the real panel in the app.** "Live display" under the preview shows exactly what the screen shows, once a second.
@@ -89,9 +94,17 @@ The package contains two executables: `aperture.exe` for settings, and `aperture
 
 Open **Sensors** in the settings app to see live readings, their source, and to pick the CPU fan (or an AIO pump). Availability varies by machine. Weather needs an internet connection.
 
-### Linux / build from source
+### Linux (Arch, CachyOS, Fedora, Ubuntu, x86_64)
 
-See [development](docs/DEVELOPMENT.md) for prerequisites and commands. The new collection shares the existing software renderer and USB driver; this rework does not introduce a web runtime.
+```sh
+tar xzf aperture-linux-x86_64.tar.gz
+cd aperture
+./install.sh
+```
+
+`install.sh` copies Aperture to `~/.local/share/aperture`, installs the udev rule for USB access without root, offers to load the motherboard fan driver and to allow the CPU energy counter (CPU power), starts the display as a systemd user service and adds Aperture to the app menu. Run it again from a newer package to update (your `trofeo.conf` is kept), or update from the app. Install `playerctl` for now playing. Game FPS is Windows-only. `~/.local/share/aperture/uninstall.sh` removes everything.
+
+To build from source, see [development](docs/DEVELOPMENT.md); `tools/package-linux.sh` makes the package.
 
 ## Project structure
 

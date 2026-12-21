@@ -18,7 +18,7 @@ Python 3.11+ is needed for design tooling. Pillow is only needed to regenerate b
 
 ## Linux
 
-Install Rust, a C compiler, `pkg-config`, libudev development headers and PulseAudio development headers. `playerctl` supplies media titles. Build with the same Cargo commands. Install the provided udev rule for non-root USB access. The settings binary is `aperture`.
+Install Rust, a C compiler, `pkg-config`, libudev development headers and PulseAudio development headers. `playerctl` supplies media titles. Build with the same Cargo commands. The settings binary is `aperture`. `tools/package-linux.sh target/release dist` builds `aperture-linux-x86_64.tar.gz` with `install.sh`, `uninstall.sh` and the udev rule from `linux/`. Build on an older glibc (Ubuntu 22.04 in CI) so the package runs on newer distributions.
 
 ## Layout ownership
 

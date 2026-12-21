@@ -16,7 +16,8 @@ FOLDER GUIDE
 assets\   Application icons and font licenses.
 docs\     Configuration, migration and validation notes.
 scripts\  Setup and maintenance tools.
-trofeo.conf is the editable configuration. Keep the entire folder together.
+trofeo.conf is your configuration, created from defaults\trofeo.conf on the first
+start; updates never replace it. Keep the entire folder together.
 aperture-display.exe and trofeo-status.txt are used by the display service.
 
 SENSORS

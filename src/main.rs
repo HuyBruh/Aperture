@@ -1609,6 +1609,9 @@ fn main() -> anyhow::Result<()> {
         return keep_alive(args.into_iter().filter(|a| a != "--keep-alive").collect());
     }
     let diag_mode = std::env::args().any(|a| a == "--diag");
+    if !args.iter().any(|a| a == "--preview-png") {
+        ConfigFile::seed_default();
+    }
     let mut config = parse_args()?;
     if diag_mode {
         println!("=== NVIDIA GPU Diagnostics ===");

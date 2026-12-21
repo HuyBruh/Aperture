@@ -1,5 +1,17 @@
 # Validation — Aperture 4.0
 
+## 4.3.1 — 21 December 2026 (Linux package)
+
+Built on Ubuntu 24.04 (glibc 2.39, Rust 1.97). Checked without the LCD attached:
+`install.sh` as a normal user (sudo, systemctl and udevadm stubbed) wrote the files, the
+user service, the menu entry and the udev rule and kept an existing `trofeo.conf`;
+`aperture-display` created `trofeo.conf` from `defaults/` on first start, reported
+`lcd=not_found` and rendered previews; the settings app ran under X11 (Xvfb); the Linux
+self-update was run against a local release feed (download, SHA-256 check, files replaced,
+`trofeo.conf` kept, restart request written, app reopened). 184 display-program tests and
+the settings-app tests pass. Not verified here: the physical LCD on Linux, Wayland, and the
+fan driver prompt on an MSI board. The Windows binaries of 4.3.0 are unchanged.
+
 ## 4.3.0 — 11 November 2026
 
 Built on the same Windows PC (Rust 1.99.1, x86_64-pc-windows-gnu, WinLibs GCC 16.2) and

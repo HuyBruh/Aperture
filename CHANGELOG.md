@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.1
+
+- **Linux package** (`aperture-linux-x86_64.tar.gz`, tested build on glibc 2.39; runs on Arch / CachyOS): `install.sh` installs to `~/.local/share/aperture`, adds the udev rule for USB access without root, offers to load the motherboard fan driver (`nct6683 force=1` on MSI, `nct6775` on other Nuvoton boards) and to allow the RAPL CPU energy counter, starts the display as a systemd user service under `--keep-alive`, and adds Aperture to the app menu. `uninstall.sh` removes it all.
+- The settings app on Linux: native Wayland and X11, restart through the user service, live view, self-update from the Linux package, Linux-specific sensor help; game FPS is marked Windows-only.
+- Updater fix (Windows): the 4.3.0 install step lost a path separator, so it would have copied the default `trofeo.conf` over yours. Packages now ship the default as `defaults/trofeo.conf`, copied to `trofeo.conf` only on the first start, and the updater skips `trofeo.conf` by name on both systems.
+- "Display not running" fits the side bar in both languages.
+
 ## 4.3.0
 
 - **Live view.** The settings app can show exactly what the panel shows, once a second ("Live display" under the preview).

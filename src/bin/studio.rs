@@ -406,7 +406,26 @@ fn process_running() -> bool {
 
 #[cfg(not(windows))]
 fn process_running() -> bool {
-    true
+    // the kernel keeps 15 characters of the name: "aperture-displa"
+    std::fs::read_dir("/proc").map(|rd| {
+        rd.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "aperture-displa" || c.trim() == "aperture-display"))
+    }).unwrap_or(false)
+}
+
+/// Linux: restarts the user service when it is installed, else starts the program under
+/// its own supervisor (`--keep-alive`), detached from this app.
+#[cfg(not(windows))]
+fn start_display(dir: &Path) {
+    use std::process::{Command, Stdio};
+    let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let unit = "aperture-display.service";
+    if quiet(Command::new("systemctl").args(["--user", "cat", unit])) {
+        quiet(Command::new("systemctl").args(["--user", "restart", unit]));
+        return;
+    }
+    quiet(Command::new("pkill").args(["-u", &std::env::var("USER").unwrap_or_default(), "-x", "aperture-displa"]));
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = Command::new("setsid").arg("-f").arg(dir.join("aperture-display")).arg("--keep-alive").current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 #[cfg(windows)]
@@ -421,6 +440,7 @@ fn pawnio_installed() -> Option<bool> {
 }
 
 /// Base64 (for PowerShell's -EncodedCommand, which takes UTF-16LE text).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -457,11 +477,13 @@ fn run_elevated(script: &str) {
 
 /// Finds the autostart task of the display program (named TrofeoLCD or ApertureDisplay
 /// depending on the version that installed it), stops it and the program, starts it again.
+#[cfg_attr(not(windows), allow(dead_code))]
 const RESTART_SCRIPT: &str = "$t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { (($_.Actions | ForEach-Object { $_.Execute }) -join ' ') -match 'aperture-display' } | Select-Object -First 1; if ($t) { $t | Stop-ScheduledTask -ErrorAction SilentlyContinue }; Get-Process aperture-display -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2; if ($t) { $t | Start-ScheduledTask }";
 const PAWNIO_SCRIPT: &str = "winget install --id namazso.PawnIO -e --silent --accept-source-agreements --accept-package-agreements; $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { (($_.Actions | ForEach-Object { $_.Execute }) -join ' ') -match 'aperture-display' } | Select-Object -First 1; if ($t) { $t | Stop-ScheduledTask -ErrorAction SilentlyContinue }; Get-Process aperture-display -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2; if ($t) { $t | Start-ScheduledTask }";
 
 /// Starts the display: the autostart task when there is one, else the installer (which
 /// creates it), else the program by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
 const START_SCRIPT: &str = "$t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { (($_.Actions | ForEach-Object { $_.Execute }) -join ' ') -match 'aperture-display' } | Select-Object -First 1; if ($t) { $t | Start-ScheduledTask } else { $d = '__DIR__'; $s = Join-Path $d 'scripts\\setup.ps1'; if (Test-Path -LiteralPath $s) { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$s } else { Start-Process -FilePath (Join-Path $d 'aperture-display.exe') -ArgumentList '--keep-alive','--hide-console' -WindowStyle Hidden } }";
 
 fn ps_quote(p: &Path) -> String {
@@ -471,6 +493,12 @@ fn ps_quote(p: &Path) -> String {
 // ------------------------------------------------------------------------ updates
 
 const RELEASES_API: &str = "https://api.github.com/repos/HuyBruh/Aperture/releases/latest";
+
+/// The package of this platform in a release.
+#[cfg(windows)]
+const ASSET: &str = "aperture-windows.zip";
+#[cfg(not(windows))]
+const ASSET: &str = "aperture-linux-x86_64.tar.gz";
 
 #[derive(Clone)]
 struct Release {
@@ -531,7 +559,8 @@ fn check_latest() -> Result<Option<Release>, String> {
     }
     let assets = v.get("assets").and_then(Value::as_arr).unwrap_or(&[]);
     let find = |n: &str| assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(n));
-    let zip = find("aperture-windows.zip").ok_or("the release has no aperture-windows.zip")?;
+    // a release without a package for this platform is not offered
+    let Some(zip) = find(ASSET) else { return Ok(None) };
     let url = |a: &Value| a.get("browser_download_url").and_then(Value::as_str).map(str::to_string);
     let notes = v
         .get("body")
@@ -563,7 +592,7 @@ fn download(r: &Release, tx: &mpsc::Sender<UpdateMsg>, ctx: &egui::Context) -> R
     let dir = std::env::temp_dir().join("aperture-update");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("aperture-windows.zip");
+    let path = dir.join(ASSET);
     let resp = agent().get(&r.zip_url).call().map_err(|e| e.to_string())?;
     let total = if r.zip_size > 0 { r.zip_size } else { resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0) };
     let mut reader = resp.into_reader();
@@ -593,7 +622,7 @@ fn download(r: &Release, tx: &mpsc::Sender<UpdateMsg>, ctx: &egui::Context) -> R
     if let Some(u) = &r.sums_url {
         let sums = agent().get(u).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
         let have: String = sha.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        let want = sums.lines().find(|l| l.contains("aperture-windows.zip")).and_then(|l| l.split_whitespace().next());
+        let want = sums.lines().find(|l| l.split_whitespace().nth(1).is_some_and(|n| n.trim_start_matches('*') == ASSET)).and_then(|l| l.split_whitespace().next());
         if want.is_some_and(|w| !w.eq_ignore_ascii_case(&have)) {
             return Err("checksum does not match, nothing was changed".into());
         }
@@ -618,8 +647,8 @@ if ($exe) {{
   $src = $exe.DirectoryName
   Get-ChildItem -LiteralPath $src -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
   foreach ($f in Get-ChildItem -LiteralPath $src -Recurse -File) {{
-    $rel = $f.FullName.Substring($src.Length).TrimStart('')
-    if ($rel -ieq 'trofeo.conf') {{ continue }}
+    $rel = $f.FullName.Substring($src.Length).TrimStart([char]92, [char]47)
+    if ($f.Name -ieq 'trofeo.conf' -or $f.Name -ieq 'trofeo.config') {{ continue }}
     $dst = Join-Path $app $rel
     New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
     if ($f.Extension -ieq '.exe' -and (Test-Path -LiteralPath $dst)) {{
@@ -647,7 +676,38 @@ Remove-Item -LiteralPath (Split-Path $zip) -Recurse -Force -ErrorAction Silently
     #[cfg(not(windows))]
     {
         let _ = script;
-        Err("updates are installed on Windows only".into())
+        // Linux: a new file is written next to each old one and renamed over it, so running
+        // programs keep their old copy until they restart.
+        const SH: &str = r#"pid="$1"; app="$2"; arc="$3"
+i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.2; i=$((i+1)); done
+tmp="$(dirname "$arc")/files"; rm -rf "$tmp"; mkdir -p "$tmp"
+if tar -xzf "$arc" -C "$tmp"; then
+  exe="$(find "$tmp" -type f -name aperture-display | head -n 1)"
+  if [ -n "$exe" ]; then
+    src="$(dirname "$exe")"
+    (cd "$src" && find . -type f) | while IFS= read -r f; do
+      case "$f" in ./trofeo.conf|./trofeo.config|./trofeo-*) continue;; esac
+      mkdir -p "$app/$(dirname "$f")"
+      cp -f "$src/$f" "$app/$f.new" && mv -f "$app/$f.new" "$app/$f"
+    done
+    chmod +x "$app/aperture-display" "$app/aperture" 2>/dev/null
+    echo update > "$app/trofeo-restart.request"
+  fi
+fi
+rm -rf "$(dirname "$arc")"
+setsid -f "$app/aperture" >/dev/null 2>&1 </dev/null
+"#;
+        std::process::Command::new("setsid")
+            .args(["-f", "sh", "-c", SH, "sh"])
+            .arg(std::process::id().to_string())
+            .arg(app_dir)
+            .arg(zip)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -728,6 +788,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> App {
         setup_style(&cc.egui_ctx);
+        aperture::config::ConfigFile::seed_default();
         let path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
             std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("trofeo.conf"))).unwrap_or_else(|| PathBuf::from("trofeo.conf"))
         });
@@ -846,10 +907,15 @@ impl App {
         let s = &self.status;
         if s.alive && s.get("supervised") == Some("1") && std::fs::write(self.dir.join("trofeo-restart.request"), "restart").is_ok() {
             self.note = Some((self.t("Restarting the display…", "Đang khởi động lại màn hình…").into(), Instant::now()));
-        } else if s.alive {
-            run_elevated(RESTART_SCRIPT);
         } else {
-            run_elevated(&START_SCRIPT.replace("__DIR__", &ps_quote(&self.dir)));
+            #[cfg(windows)]
+            if s.alive {
+                run_elevated(RESTART_SCRIPT);
+            } else {
+                run_elevated(&START_SCRIPT.replace("__DIR__", &ps_quote(&self.dir)));
+            }
+            #[cfg(not(windows))]
+            start_display(&self.dir);
         }
         self.restart_needed = false;
         self.status_at = None;
@@ -1415,7 +1481,7 @@ impl App {
             return (DIM, self.t("Checking…", "Đang kiểm tra…").into());
         }
         if !s.alive {
-            return (BAD, self.t("Display program not running", "Chương trình màn hình chưa chạy").into());
+            return (BAD, self.t("Display not running", "Màn hình chưa chạy").into());
         }
         match s.get("lcd") {
             Some("connected") => (GOOD, self.t("Display connected", "Đã kết nối màn hình").into()),
@@ -2178,6 +2244,7 @@ impl App {
         let cw = ((w - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
         let live = |k: &str| if s.alive { s.get(k).map(str::to_string) } else { None };
         let fps_src = match s.get("fps_capture") {
+            _ if cfg!(not(windows)) => (DIM, self.t("Windows only", "Chỉ có trên Windows").to_string()),
             Some("needs_admin") => (BAD, self.t("Needs administrator rights", "Cần quyền quản trị").to_string()),
             Some("failed") => (BAD, self.t("Capture failed", "Không đo được").to_string()),
             Some("disabled") => (DIM, self.t("Turned off", "Đang tắt").to_string()),
@@ -2208,7 +2275,12 @@ impl App {
         }
 
         // ---- CPU fan
-        section_title(ui, self.t("CPU fan", "Quạt CPU"), self.t("Read straight from the motherboard; HWiNFO or LibreHardwareMonitor are only needed on boards we cannot read.", "Đọc thẳng từ bo mạch chủ; chỉ cần HWiNFO hoặc LibreHardwareMonitor với bo mạch không đọc được."));
+        let fan_sub = if cfg!(windows) {
+            self.t("Read straight from the motherboard; HWiNFO or LibreHardwareMonitor are only needed on boards we cannot read.", "Đọc thẳng từ bo mạch chủ; chỉ cần HWiNFO hoặc LibreHardwareMonitor với bo mạch không đọc được.")
+        } else {
+            self.t("Read from the kernel's hardware sensors (hwmon), the same ones `sensors` shows.", "Đọc từ cảm biến phần cứng của kernel (hwmon), giống lệnh `sensors`.")
+        };
+        section_title(ui, self.t("CPU fan", "Quạt CPU"), fan_sub);
         card(ui, |ui| {
             let board = s.board_fans();
             let ext: Vec<(String, f64)> = s.ext.as_ref().map(|(_, snap)| snap.fans.iter().map(|f| (f.selector(), f.value)).collect()).unwrap_or_default();
@@ -2251,6 +2323,12 @@ impl App {
                         pill(ui, name, &format!("{rpm} RPM"), *rpm > 0);
                     }
                 });
+            } else if s.alive && cfg!(not(windows)) {
+                divider(ui);
+                ui.label(RichText::new(self.t(
+                    "No motherboard fan sensor is loaded. Load your board's driver, then restart the display: MSI (NCT6687D): sudo modprobe nct6683 force=1 · ASUS, ASRock, Gigabyte with Nuvoton: sudo modprobe nct6775 · Gigabyte with ITE: the it87 driver. Run sensors-detect from lm_sensors to find yours.",
+                    "Chưa có driver cảm biến quạt của bo mạch. Nạp driver đúng rồi khởi động lại màn hình: MSI (NCT6687D): sudo modprobe nct6683 force=1 · ASUS, ASRock, Gigabyte chip Nuvoton: sudo modprobe nct6775 · Gigabyte chip ITE: driver it87. Chạy sensors-detect (lm_sensors) để biết bo mạch của bạn.",
+                )).color(MUTED));
             } else if s.alive {
                 divider(ui);
                 if s.pawnio == Some(false) {
@@ -2267,6 +2345,7 @@ impl App {
         // ---- drivers and adapters
         section_title(ui, self.t("Drivers", "Driver"), "");
         card(ui, |ui| {
+          if cfg!(windows) {
             let lbl = self.t("PawnIO driver", "Driver PawnIO").to_string();
             let help = self.t("Signed driver used to read CPU temperature, power and the motherboard fans", "Driver có chữ ký, dùng để đọc nhiệt độ, công suất CPU và quạt bo mạch").to_string();
             let installed = s.pawnio;
@@ -2292,6 +2371,7 @@ impl App {
             };
             row(ui, &lbl, &help, |ui| status_dot(ui, ext.0, &ext.1));
             divider(ui);
+          }
             let lbl = self.t("AMD graphics card", "Card đồ họa AMD").to_string();
             let help = self.t("With two AMD GPUs (e.g. an iGPU), type part of the right name, like 9070 XT. Empty = automatic.", "Có hai GPU AMD (vd. iGPU) thì gõ một phần tên đúng, như 9070 XT. Để trống = tự động.").to_string();
             let apply = self.t("Apply", "Áp dụng").to_string();
@@ -2321,7 +2401,12 @@ impl App {
         section_title(ui, self.t("Nothing on the screen?", "Màn hình không hiện gì?"), "");
         card(ui, |ui| {
             ui.add_space(4.0);
-            bullet(ui, self.t("Close Thermalright TRCC and remove it from Windows startup: two programs cannot drive the display.", "Tắt phần mềm TRCC của Thermalright và gỡ khỏi khởi động cùng Windows: hai chương trình không thể dùng màn hình cùng lúc."));
+            if cfg!(windows) {
+                bullet(ui, self.t("Close Thermalright TRCC and remove it from Windows startup: two programs cannot drive the display.", "Tắt phần mềm TRCC của Thermalright và gỡ khỏi khởi động cùng Windows: hai chương trình không thể dùng màn hình cùng lúc."));
+            } else {
+                bullet(ui, self.t("Run install.sh once: it installs the udev rule that lets you use the display without root. Unplug and replug the USB cable afterwards.", "Chạy install.sh một lần: nó cài luật udev để dùng màn hình không cần root. Sau đó rút và cắm lại dây USB."));
+                bullet(ui, self.t("Check the service: systemctl --user status aperture-display", "Kiểm tra dịch vụ: systemctl --user status aperture-display"));
+            }
             bullet(ui, self.t("Check the USB cable (a motherboard USB header or a rear port).", "Kiểm tra dây USB (cắm vào header USB trên mainboard hoặc cổng sau)."));
             bullet(ui, self.t("Only the Trofeo Vision 9.16″ (1920 × 462) is supported; the 6.86″ model is not.", "Chỉ hỗ trợ Trofeo Vision 9.16″ (1920 × 462); bản 6.86″ không được hỗ trợ."));
             bullet(ui, self.t("Picture upside down? Display → “Turn it 180°”.", "Hình bị ngược? Vào Hiển thị → “Xoay 180°”."));
@@ -2335,6 +2420,10 @@ impl App {
                     #[cfg(windows)]
                     {
                         let _ = std::process::Command::new("explorer").arg(&self.dir).spawn();
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = std::process::Command::new("xdg-open").arg(&self.dir).spawn();
                     }
                 }
             });
