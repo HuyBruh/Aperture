@@ -1,0 +1,6 @@
+# Aperture: lets you drive the Thermalright Trofeo Vision 9.16" LCD (USB 0416:5408 /
+# 0416:5409) without root. Installed by install.sh to /etc/udev/rules.d/.
+# The number must stay below 73: systemd applies "uaccess" in 73-seat-late.rules, so a
+# rule numbered after it would add the tag too late.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0416", ATTR{idProduct}=="5408", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0416", ATTR{idProduct}=="5409", MODE="0666", TAG+="uaccess"

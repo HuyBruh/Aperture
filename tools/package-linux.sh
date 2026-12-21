@@ -19,7 +19,7 @@ done
 cp "$root/windows/defaults/trofeo.conf" "$pkg/defaults/trofeo.conf"
 install -m 755 "$root/linux/install.sh" "$root/linux/uninstall.sh" "$pkg/"
 cp "$root/linux/README.txt" "$pkg/README.txt"
-cp "$root/linux/99-aperture-lcd.rules" "$pkg/linux/"
+cp "$root/linux/70-aperture-lcd.rules" "$pkg/linux/"
 cp "$root/assets/studio-icon.png" "$pkg/assets/brand/aperture.png"
 cp "$root/assets/OFL.txt" "$root/assets/Inter-OFL.txt" "$pkg/assets/"
 cp "$root/LICENSE" "$root/NOTICE.md" "$pkg/"

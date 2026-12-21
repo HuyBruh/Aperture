@@ -51,11 +51,13 @@ else
 fi
 
 say "USB access to the display (udev rule, needs sudo)"
-RULE=/etc/udev/rules.d/99-aperture-lcd.rules
-if cmp -s "$DEST/linux/99-aperture-lcd.rules" "$RULE"; then
+RULE=/etc/udev/rules.d/70-aperture-lcd.rules
+# 4.3.1 installed it as 99-..., too late for "uaccess": replace it
+[ -e /etc/udev/rules.d/99-aperture-lcd.rules ] && sudo rm -f /etc/udev/rules.d/99-aperture-lcd.rules
+if cmp -s "$DEST/linux/70-aperture-lcd.rules" "$RULE"; then
     ok "already installed"
 else
-    sudo install -m 644 "$DEST/linux/99-aperture-lcd.rules" "$RULE"
+    sudo install -m 644 "$DEST/linux/70-aperture-lcd.rules" "$RULE"
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=0416 || true
     ok "installed $RULE (unplug and replug the display if it is not found)"

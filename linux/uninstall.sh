@@ -8,7 +8,7 @@ APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 systemctl --user disable --now aperture-display.service >/dev/null 2>&1
 rm -f "$UNIT_DIR/aperture-display.service" "$APPS_DIR/aperture.desktop"
 systemctl --user daemon-reload
-for f in /etc/udev/rules.d/99-aperture-lcd.rules /etc/tmpfiles.d/aperture-rapl.conf \
+for f in /etc/udev/rules.d/70-aperture-lcd.rules /etc/udev/rules.d/99-aperture-lcd.rules /etc/tmpfiles.d/aperture-rapl.conf \
          /etc/modules-load.d/aperture-sensors.conf /etc/modprobe.d/aperture-sensors.conf; do
     [ -e "$f" ] && sudo rm -f "$f"
 done
