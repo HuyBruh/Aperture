@@ -1,5 +1,30 @@
 # Changelog
 
+## 4.4.0
+
+Fixes for problems people reported:
+
+- **CPU temperature, power and fan showing "--"** (issue #3). All three come through the PawnIO driver. The display now tries it again every 20 seconds instead of giving up at the start, reports why it fails (not installed, no administrator rights, not running), and the app shows a banner on every page with a **Fix it** button that repairs the installation. Setup downloads PawnIO from its own releases (signature checked) when winget is missing.
+- **No song from jetAudio** (issue #2). Players that do not register with the Windows media controls are read from their window title: jetAudio, Winamp, foobar2000, AIMP, VLC, MusicBee, MediaMonkey, MPC, PotPlayer, KMPlayer, XMPlay and others. A paused browser tab no longer hides a player that is playing.
+- **NVIDIA cards** (issue #1): the real name, the card's own load, VRAM, fan percent and fan RPM; several cards supported; NVML and nvidia-smi on Linux too.
+- **Choosing the graphics card**: a list in Sensors (`pro_gpu`). The load is that card's own; an iGPU and a graphics card are no longer added together.
+- Song titles in Japanese, Korean, Chinese, Cyrillic and more, from the system's fonts (Linux showed "?").
+- Linux: name, VRAM and clock of AMD cards and the SSD temperature. The udev rule is numbered before `73-seat-late.rules`.
+- After an update the old program file is removed at once instead of at the next restart of the PC.
+
+New:
+
+- Four layouts: **Skyline** (a living sky with the real time and weather over a city built from the CPU and GPU load), **Blocks** (fields of color, huge figures), **Heat** (the last two minutes as a heat map) and **Ticket** (boarding passes).
+- Eight palettes: Aurora, Sunset, Cobalt, Matcha, Nord, Dracula, Gruvbox and Mocha.
+- Rotation: pick exactly which layouts take part.
+- Sensors shows what Aperture itself uses; "Copy diagnostics" includes the time per step and per thread.
+
+Faster:
+
+- Layouts draw 3 to 4 times faster, the JPEG encoder uses AVX2, the frame is turned and dimmed in one pass, the spectrum is only computed when it is shown, and the GPU load comes from the driver instead of a counter over every process. Measured on one PC: see docs/VALIDATION.md.
+- Long titles scroll once every 20 seconds instead of without a break.
+- Memory roughly halved (system fonts are only opened for characters that need them).
+
 ## 4.3.1
 
 - **Linux package** (`aperture-linux-x86_64.tar.gz`, tested build on glibc 2.39; runs on Arch / CachyOS): `install.sh` installs to `~/.local/share/aperture`, adds the udev rule for USB access without root, offers to load the motherboard fan driver (`nct6683 force=1` on MSI, `nct6775` on other Nuvoton boards) and to allow the RAPL CPU energy counter, starts the display as a systemd user service under `--keep-alive`, and adds Aperture to the app menu. `uninstall.sh` removes it all.

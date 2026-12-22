@@ -151,4 +151,6 @@ mod imp {
 
 pub use imp::foreground_exe_name;
 #[cfg(windows)]
+pub use imp::exe_name_of;
+#[cfg(windows)]
 pub use imp::foreground_process;

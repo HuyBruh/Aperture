@@ -63,30 +63,6 @@ struct Fonts {
     regular: Font,
     medium: Font,
     inter: [Font; 3],
-    /// A system font for the characters the embedded subset does not have
-    /// (Vietnamese, Greek, Cyrillic, ... in song titles). Windows only.
-    fallback: Option<Font>,
-    fallback_bold: Option<Font>,
-}
-
-fn system_font(names: &[&str]) -> Option<Font> {
-    #[cfg(windows)]
-    {
-        let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-        for n in names {
-            if let Ok(bytes) = std::fs::read(format!("{dir}\\Fonts\\{n}")) {
-                if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
-                    return Some(f);
-                }
-            }
-        }
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = names;
-        None
-    }
 }
 
 fn fonts() -> &'static Fonts {
@@ -98,8 +74,6 @@ fn fonts() -> &'static Fonts {
             regular: load(REGULAR),
             medium: load(MEDIUM),
             inter: [load(INTER_LIGHT), load(INTER_REGULAR), load(INTER_MEDIUM)],
-            fallback: system_font(&["segoeui.ttf", "arial.ttf"]),
-            fallback_bold: system_font(&["seguisb.ttf", "segoeui.ttf", "arial.ttf"]),
         }
     })
 }
@@ -156,14 +130,12 @@ fn glyph(c: char, px: f32, w: Weight) -> Rc<Glyph> {
         cache
             .entry((family(), w, c, key))
             .or_insert_with(|| {
-                let f = fonts();
-                let fb = if w == Weight::Medium { f.fallback_bold.as_ref() } else { f.fallback.as_ref() };
-                let (m, cov) = match fb {
-                    Some(fbf) if font(w).lookup_glyph_index(c) == 0 && fbf.lookup_glyph_index(c) != 0 => {
-                        fbf.rasterize(c, key as f32 / 2.0)
+                if font(w).lookup_glyph_index(c) == 0 && !c.is_whitespace() {
+                    if let Some(b) = crate::fallback_font::glyph(c, key as f32 / 2.0, w == Weight::Medium) {
+                        return Rc::new(Glyph { w: b.w, h: b.h, xmin: b.xmin, ymin: b.ymin, advance: b.advance, cov: b.cov });
                     }
-                    _ => font(w).rasterize(usable(c, w), key as f32 / 2.0),
-                };
+                }
+                let (m, cov) = font(w).rasterize(usable(c, w), key as f32 / 2.0);
                 Rc::new(Glyph { w: m.width, h: m.height, xmin: m.xmin, ymin: m.ymin, advance: m.advance_width, cov })
             })
             .clone()

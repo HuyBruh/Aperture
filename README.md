@@ -4,6 +4,24 @@
 
 <p align="center"><a href="#the-collection">The collection</a> Â· <a href="#get-started">Get started</a> Â· <a href="docs/CONFIGURATION.md">Configuration</a> Â· <a href="docs/DEVELOPMENT.md">Build & contribute</a></p>
 
+## New in 4.4
+
+| Layout | Idea |
+| :-- | :-- |
+| **Skyline** | A living sky: time of day, real weather, sun and moon, and a city whose buildings are the last two minutes of CPU and GPU load. Windows light up at night. |
+| **Blocks** | Fields of color with huge figures. |
+| **Heat** | The last two minutes as a heat map per section. |
+| **Ticket** | Boarding passes; the barcode fills with the load. |
+
+![Skyline](docs/img/aperture/skyline.png)
+![Blocks](docs/img/aperture/blocks.png)
+![Heat](docs/img/aperture/heat.png)
+![Ticket](docs/img/aperture/ticket.png)
+
+- **Eight palettes**: Aurora, Sunset, Cobalt, Matcha, Nord, Dracula, Gruvbox, Mocha.
+- **Reported problems fixed**: missing CPU temperature / power / fan now explain themselves and have a *Fix it* button; jetAudio, Winamp, foobar2000, VLC and other players without media controls show their song; NVIDIA cards show name, load, VRAM and fan; choose the card with two GPUs.
+- **Lighter**: layouts draw 3 to 4 times faster and memory use is about half.
+
 ## New in 4.3.1
 
 - **Linux.** A package for Arch, CachyOS and other x86_64 distributions with a one-command installer (udev rule, fan driver, systemd user service, app menu). The settings app runs natively on Wayland and X11.
@@ -34,7 +52,7 @@
 - **CPU fan without other software.** The fan speeds are read straight from the motherboard's Super I/O chip (Nuvoton, ITE, Fintek; MSI boards with their header names) through the PawnIO driver already used for the CPU temperature. HWiNFO or LibreHardwareMonitor are only needed on boards that cannot be read.
 - **Accurate game FPS.** Rewritten the way PresentMon measures: frames are timed from Windows' own present events (DirectX 9-12, plus Vulkan / OpenGL through the graphics kernel), averaged over the last second of the game's frames. Browsers, launchers, Discord and the desktop are never shown as "the game"; the GPU driver's fullscreen counter is no longer used while real measurement works.
 - **Sharp album covers.** The cover keeps its full resolution and is resized once per size with Lanczos / Catmull-Rom, instead of being shrunk to 160 px and stretched back.
-- **A new settings app.** Side navigation, every layout (34) and every palette (12) visible with filters, a live Sensors page (temperatures, fans, FPS and where each comes from), a cleaner Customize page, a restart button that finds the real autostart task.
+- **A new settings app.** Side navigation, every layout (38) and every palette (20) visible with filters, a live Sensors page (temperatures, fans, FPS and where each comes from), a cleaner Customize page, a restart button that finds the real autostart task.
 
 ![Settings: sensors](docs/img/aperture/app-sensors.png)
 

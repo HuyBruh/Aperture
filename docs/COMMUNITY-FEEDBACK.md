@@ -1,3 +1,17 @@
+# Community feedback — 2026-12-22
+
+Sources: the project's GitHub issues, and the Reddit notes of 30 October below (Reddit was not
+readable during this review, so newer comments there are not covered).
+
+| Report | Done in 4.4 | Not verified |
+| --- | --- | --- |
+| [#3](https://github.com/HuyBruh/Aperture/issues/3) Ryzen 7 7800X3D: no CPU temperature, power, fan | Driver retried every 20 s, the reason is reported, a Fix it button in the app, setup works without winget | The reporter's PC: the photo fits a PawnIO that is not working, which is an inference |
+| [#2](https://github.com/HuyBruh/Aperture/issues/2) No song from jetAudio | The song is read from the window title of players without media controls | jetAudio's exact title format on the reporter's version |
+| [#1](https://github.com/HuyBruh/Aperture/issues/1) RTX 5070 Ti: no VRAM and GPU fan; LibreHardwareMonitor's "Fan #1" | NVML name, load, memory, fan percent and RPM; the CPU fan can be picked in Sensors | NVIDIA hardware (none here) |
+| Reddit: only the onboard GPU appears | Card list in Sensors, `pro_gpu` | A PC with two GPUs |
+
+---
+
 # Community feedback review — 2026-10-30
 
 Source: [the author's Reddit thread](https://www.reddit.com/r/Thermalright/comments/1xb8l0q/).

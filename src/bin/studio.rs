@@ -154,8 +154,15 @@ const fn li(key: &'static str, name: &'static str, en: &'static str, vi: &'stati
     LayoutInfo { key, name, en, vi, group }
 }
 
+/// Added in this version: they carry the badge.
+const NEWEST: &[&str] = &["skyline", "blocks", "heat", "ticket"];
+
 /// Every layout of the display program, none hidden.
 const LAYOUTS: &[LayoutInfo] = &[
+    li("skyline", "Skyline", "A living sky: time of day, real weather, and a city built from the CPU and GPU load", "Bầu trời sống động theo giờ và thời tiết thật, thành phố cao thấp theo tải CPU và GPU", Group::New),
+    li("blocks", "Blocks", "Fields of color with huge figures", "Mảng màu lớn với con số cực to", Group::New),
+    li("heat", "Heat", "The last two minutes as a heat map", "2 phút gần nhất thành bản đồ nhiệt", Group::New),
+    li("ticket", "Ticket", "Boarding passes; the barcode fills with the load", "Vé máy bay, mã vạch đầy dần theo tải", Group::New),
     li("board", "Board", "Airport departure board: every number on split-flap tiles", "Bảng giờ bay sân bay: mọi con số trên ô lật", Group::New),
     li("studio", "Studio", "Paper and ink: a light spec sheet, black numbers, one orange accent", "Giấy và mực: nền sáng như bảng thông số, số đen, nhấn cam", Group::New),
     li("pulse", "Pulse", "A live chart of the last two minutes for every section", "Biểu đồ trực tiếp 2 phút gần nhất cho từng mục", Group::New),
@@ -214,6 +221,14 @@ const THEMES: &[ThemeInfo] = &[
     ti("sand", "Sand", (23, 21, 18), [(223, 189, 135), (192, 181, 164), (36, 32, 26)], true),
     ti("iris", "Iris", (20, 19, 26), [(196, 179, 232), (180, 173, 200), (32, 30, 41)], true),
     ti("lagoon", "Lagoon", (12, 24, 27), [(130, 230, 203), (174, 208, 202), (20, 39, 43)], true),
+    ti("aurora", "Aurora", (6, 11, 20), [(52, 211, 153), (129, 140, 248), (34, 211, 238)], false),
+    ti("sunset", "Sunset", (20, 10, 20), [(251, 113, 133), (251, 146, 60), (232, 121, 249)], false),
+    ti("cobalt", "Cobalt", (5, 10, 28), [(59, 130, 246), (250, 204, 21), (96, 165, 250)], false),
+    ti("matcha", "Matcha", (16, 20, 15), [(163, 197, 133), (232, 217, 168), (216, 164, 143)], false),
+    ti("nord", "Nord", (36, 41, 51), [(136, 192, 208), (163, 190, 140), (180, 142, 173)], false),
+    ti("dracula", "Dracula", (30, 31, 41), [(189, 147, 249), (139, 233, 253), (255, 121, 198)], false),
+    ti("gruvbox", "Gruvbox", (29, 32, 33), [(254, 128, 25), (184, 187, 38), (211, 134, 155)], false),
+    ti("mocha", "Mocha", (24, 24, 37), [(203, 166, 247), (137, 180, 250), (245, 194, 231)], false),
     ti("nzxt", "NZXT", (0, 0, 0), [(124, 92, 255), (34, 211, 238), (244, 114, 182)], false),
     ti("graphite", "Graphite", (0, 0, 0), [(150, 150, 158), (210, 210, 214), (255, 255, 255)], false),
     ti("crimson", "Crimson", (0, 0, 0), [(220, 20, 50), (255, 99, 99), (251, 146, 60)], false),
@@ -713,9 +728,9 @@ setsid -f "$app/aperture" >/dev/null 2>&1 </dev/null
 
 /// Ready-made combinations of a layout and a palette.
 const LOOKS: &[(&str, &str, &str, &str)] = &[
+    ("Outside", "Ngoài trời", "skyline", "aurora"),
+    ("Pop", "Rực rỡ", "blocks", "sunset"),
     ("Calm", "Dịu mắt", "grid", "mineral"),
-    ("Paper", "Giấy", "studio", "sand"),
-    ("Departures", "Sân bay", "board", "ember"),
     ("Race", "Đua xe", "cluster", "crimson"),
     ("Listening", "Nghe nhạc", "atelier", "iris"),
     ("Analyst", "Theo dõi", "pulse", "arctic"),
@@ -783,6 +798,8 @@ struct App {
     update_state: UpdateState,
     update_hidden: bool,
     note: Option<(String, Instant)>,
+    /// Since when the sensor repair runs.
+    fixing: Option<Instant>,
 }
 
 impl App {
@@ -805,7 +822,7 @@ impl App {
         };
         let city = doc.get("weather_city").unwrap_or_default();
         let ignore = doc.get("fps_ignore").unwrap_or_default();
-        let adapter = doc.get("pro_amd_adapter").unwrap_or_default();
+        let adapter = String::new();
         let custom = doc.get("pro_theme").and_then(|t| parse_hex(&t)).or_else(|| doc.get("pro_accent").and_then(|t| parse_hex(&t))).unwrap_or([255, 0, 240]);
         let (jobs, done) = match find_main_exe() {
             Some(exe) => {
@@ -867,6 +884,7 @@ impl App {
             update_state: UpdateState::Idle,
             update_hidden: false,
             note: None,
+            fixing: None,
         };
         if app.bool_of("update_check", true) && std::env::var_os("TROFEO_STUDIO_PAGE").is_none() {
             app.check_updates(&cc.egui_ctx);
@@ -1511,12 +1529,52 @@ impl App {
                     self.doc = ConfDoc::parse(&self.original);
                     self.city = self.doc.get("weather_city").unwrap_or_default();
                     self.ignore = self.doc.get("fps_ignore").unwrap_or_default();
-                    self.adapter = self.doc.get("pro_amd_adapter").unwrap_or_default();
+                    self.adapter = String::new();
                     self.touch();
                 }
                 ui.label(RichText::new(msg).font(font(12.5, Weight::Regular)).color(c));
             });
         });
+    }
+
+    /// CPU readings missing because the sensor driver does not work: say so on every page,
+    /// with a button that repairs the installation.
+    fn health_banner(&mut self, ui: &mut egui::Ui) {
+        let s = &self.status;
+        if (!cfg!(windows) && std::env::var_os("APERTURE_UI_TEST").is_none()) || !s.alive || s.get("cpu_temp") != Some("none") {
+            return;
+        }
+        let state = s.get("pawnio").map(str::to_string).unwrap_or_else(|| if s.pawnio == Some(false) { "not_installed".into() } else { "ok".into() });
+        let why = match state.as_str() {
+            "ok" => return,
+            "not_installed" => self.t("The PawnIO sensor driver is not installed.", "Chưa cài driver cảm biến PawnIO."),
+            "needs_admin" => self.t("The display program runs without administrator rights, so Windows hides these sensors from it.", "Chương trình màn hình đang chạy không có quyền quản trị nên Windows không cho đọc các cảm biến này."),
+            _ => self.t("The PawnIO sensor driver is installed but does not answer.", "Driver cảm biến PawnIO đã cài nhưng không phản hồi."),
+        }
+        .to_string();
+        let busy = self.fixing.is_some_and(|t| t.elapsed() < Duration::from_secs(90));
+        egui::Frame::none().fill(Color32::from_rgb(46, 34, 14)).stroke(Stroke::new(1.0_f32, WARN)).rounding(R).inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let title = self.t("CPU temperature, power and fan speed are missing", "Thiếu nhiệt độ, công suất và tốc độ quạt CPU");
+                    ui.label(RichText::new(title).font(font(15.0, Weight::Semibold)).color(TEXT));
+                    ui.add_space(-6.0);
+                    let sub = if busy { self.t("Repairing… this takes about a minute.", "Đang sửa… mất khoảng một phút.").to_string() } else { why };
+                    ui.label(RichText::new(sub).font(font(13.0, Weight::Regular)).color(MUTED));
+                });
+                ui.with_layout(ELayout::right_to_left(Align::Center), |ui| {
+                    if busy {
+                        ui.spinner();
+                    } else if ui.add(egui::Button::new(RichText::new(self.t("Fix it", "Sửa ngay")).color(Color32::BLACK)).fill(WARN)).clicked() {
+                        let setup = self.dir.join("scripts").join("setup.ps1");
+                        run_elevated(&format!("& '{}'", ps_quote(&setup)));
+                        self.fixing = Some(Instant::now());
+                    }
+                });
+            });
+        });
+        ui.add_space(10.0);
     }
 
     fn update_banner(&mut self, ui: &mut egui::Ui) {
@@ -1695,6 +1753,29 @@ impl App {
             }
             if on {
                 divider(ui);
+                ui.label(RichText::new(self.t("Layouts in the rotation", "Các bố cục được đổi qua")).font(font(14.0, Weight::Medium)).color(TEXT));
+                let list: Vec<String> = if current == "all" { Vec::new() } else { current.split(',').map(|x| x.trim().to_string()).collect() };
+                let mut next = list.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    let fav = self.t("Our selection", "Gợi ý sẵn").to_string();
+                    if chip(ui, &fav, 0, current == "all") {
+                        next = vec!["all".into()];
+                    }
+                    for l in LAYOUTS.iter().filter(|l| !l.portrait()) {
+                        let has = list.iter().any(|x| x == l.key);
+                        if chip(ui, l.name, 0, has) {
+                            if has { next.retain(|x| x != l.key) } else { next.push(l.key.into()) }
+                        }
+                    }
+                });
+                if next != list && !(current == "all" && next == ["all"]) {
+                    // a rotation needs two; one alone is simply that layout
+                    let v = if next.is_empty() { "all".to_string() } else if next.len() == 1 && next[0] != "all" { format!("{},", next[0]) } else { next.join(",") };
+                    self.use_layout(&v);
+                }
+                ui.add_space(6.0);
+                divider(ui);
                 let mut m: u32 = self.get("pro_theme_interval").and_then(|v| v.trim().parse().ok()).unwrap_or(30).clamp(1, 240);
                 let lbl = self.t("Change every", "Đổi sau mỗi").to_string();
                 let mut ch = false;
@@ -1784,7 +1865,7 @@ impl App {
                         p.circle_filled(c, 11.0, ACCENT);
                         p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(-1.2, 3.8)], Stroke::new(2.2_f32, Color32::WHITE));
                         p.line_segment([c + Vec2::new(-1.2, 3.8), c + Vec2::new(5.2, -3.8)], Stroke::new(2.2_f32, Color32::WHITE));
-                    } else if l.group == Group::New {
+                    } else if NEWEST.contains(&l.key) {
                         badge(p, Pos2::new(rect.right() - 14.0, ty - 2.0), if self.lang == Lang::En { "NEW" } else { "MỚI" }, ACCENT_SOFT, ACCENT);
                     }
                     if resp.clicked() {
@@ -1802,7 +1883,7 @@ impl App {
         let is_custom = theme.starts_with('#');
         for (title, sub, soft) in [
             (self.t("Soft palettes", "Bộ màu dịu"), self.t("Quiet surfaces and one accent. Made for the Aperture and New layouts.", "Nền dịu, một màu nhấn. Hợp với bố cục Aperture và Mới."), true),
-            (self.t("Vivid palettes", "Bộ màu rực rỡ"), self.t("A color per section on black. Made for the Signature and Classic layouts.", "Mỗi mục một màu trên nền đen. Hợp với bố cục Đặc trưng và Cổ điển."), false),
+            (self.t("Vivid palettes", "Bộ màu rực rỡ"), self.t("A color for each section. Made for Blocks, Heat and the Signature and Classic layouts.", "Mỗi mục một màu riêng. Hợp với Blocks, Heat, Đặc trưng và Cổ điển."), false),
         ] {
             section_title(ui, title, sub);
             let items: Vec<&ThemeInfo> = THEMES.iter().filter(|t| t.soft == soft).collect();
@@ -2372,24 +2453,37 @@ impl App {
             row(ui, &lbl, &help, |ui| status_dot(ui, ext.0, &ext.1));
             divider(ui);
           }
-            let lbl = self.t("AMD graphics card", "Card đồ họa AMD").to_string();
-            let help = self.t("With two AMD GPUs (e.g. an iGPU), type part of the right name, like 9070 XT. Empty = automatic.", "Có hai GPU AMD (vd. iGPU) thì gõ một phần tên đúng, như 9070 XT. Để trống = tự động.").to_string();
-            let apply = self.t("Apply", "Áp dụng").to_string();
-            let mut do_apply = false;
+            let gpus: Vec<String> = s.get("gpus").map(|g| g.split('|').map(str::to_string).filter(|g| !g.is_empty()).collect()).unwrap_or_default();
+            let cur = self.get("pro_gpu").or_else(|| self.get("pro_amd_adapter")).unwrap_or_default();
+            let auto = self.t("Automatic", "Tự động").to_string();
+            let lbl = self.t("Graphics card", "Card đồ họa").to_string();
+            let shown = s.get("gpu_name").map(|n| format!("{} {n}", self.t("Showing", "Đang hiện"))).unwrap_or_default();
+            let help = if gpus.len() > 1 { self.t("Which card the display shows", "Card nào hiện trên màn hình").to_string() } else { shown };
+            let mut pick: Option<String> = None;
             row(ui, &lbl, &help, |ui| {
-                if ui.button(&apply).clicked() {
-                    do_apply = true;
-                }
-                ui.add(egui::TextEdit::singleline(&mut self.adapter).desired_width(200.0).hint_text("9070 XT"));
+                let text = if cur.trim().is_empty() { auto.clone() } else { cur.clone() };
+                egui::ComboBox::from_id_salt("gpu_pick").selected_text(text).width(300.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(cur.trim().is_empty(), &auto).clicked() {
+                        pick = Some(String::new());
+                    }
+                    for g in &gpus {
+                        if ui.selectable_label(*g == cur, g).clicked() {
+                            pick = Some(g.clone());
+                        }
+                    }
+                });
             });
-            if do_apply {
-                let v = self.adapter.trim().to_string();
-                if v.is_empty() {
-                    self.unset("pro_amd_adapter");
-                } else {
-                    self.set("pro_amd_adapter", &v);
-                }
+            if let Some(v) = pick {
+                self.unset("pro_amd_adapter");
+                if v.is_empty() { self.unset("pro_gpu") } else { self.set("pro_gpu", &v) }
                 self.restart_needed = true;
+            }
+            if let (Some(c), Some(m)) = (s.get("self_cpu"), s.get("self_mem_mb")) {
+                divider(ui);
+                let lbl = self.t("What Aperture uses", "Aperture đang dùng").to_string();
+                let help = self.t("The display program, measured every 10 seconds", "Chương trình màn hình, đo mỗi 10 giây").to_string();
+                let v = format!("{c} % CPU  ·  {m} MB");
+                row(ui, &lbl, &help, |ui| status_dot(ui, GOOD, &v));
             }
         });
         if self.restart_needed {
@@ -2524,6 +2618,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 30.0, right: 30.0, top: 22.0, bottom: 10.0 })).show(ctx, |ui| {
             self.top(ui);
             ui.add_space(12.0);
+            self.health_banner(ui);
             self.update_banner(ui);
             if let Some((msg, at)) = self.note.clone() {
                 if at.elapsed() < Duration::from_secs(5) {

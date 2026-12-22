@@ -43,6 +43,7 @@ if ($trcc) {
 
 # 4. PawnIO: the signed driver that reads CPU temperature and power (AMD Ryzen and Intel Core).
 $pawn = Get-Service -Name PawnIO -ErrorAction SilentlyContinue
+if ($pawn -and $pawn.Status -ne 'Running') { Start-Service -Name PawnIO -ErrorAction SilentlyContinue }
 if ($pawn) {
     Say 'PawnIO (CPU temperature driver): installed' Green
 } else {
@@ -50,6 +51,19 @@ if ($pawn) {
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if ($winget) {
         & winget install --id namazso.PawnIO -e --silent --accept-source-agreements --accept-package-agreements | Out-Host
+    }
+    if (-not (Get-Service -Name PawnIO -ErrorAction SilentlyContinue)) {
+        # no winget (or it failed): the installer itself, only if its signature is valid
+        Say 'Downloading PawnIO from github.com/namazso/PawnIO.Setup...' Cyan
+        $setup = Join-Path $env:TEMP 'PawnIO_setup.exe'
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest 'https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe' -OutFile $setup -UseBasicParsing
+            if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -eq 'Valid') {
+                Start-Process -FilePath $setup -ArgumentList '-install','-silent' -Wait
+            } else { Say 'The downloaded installer has no valid signature: not used.' Yellow }
+        } catch { Say "Download failed: $($_.Exception.Message)" Yellow }
+        Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
     }
     if (Get-Service -Name PawnIO -ErrorAction SilentlyContinue) {
         Say 'PawnIO installed.' Green

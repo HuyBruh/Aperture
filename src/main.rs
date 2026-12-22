@@ -30,6 +30,8 @@ mod music_screen;
 mod netdisk;
 mod openrgb_sync;
 mod pawnio;
+mod perf;
+mod fallback_font;
 mod effect;
 mod pixel_game;
 mod pro;
@@ -138,7 +140,7 @@ const DEFAULT_SILENCE_THRESHOLD: f32 = 0.005;
 /// there's sound, to keep the visualizer responsive.
 const DEFAULT_SILENCE_TIMEOUT_MS: u64 = 800;
 /// How often system info (CPU/mem, fairly expensive) is refreshed.
-const SYSINFO_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+const SYSINFO_REFRESH_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Manual screen rotation override. Set to `true` if the display on your
 /// screen is upside-down; `false` if it's already correct. The
@@ -1517,6 +1519,20 @@ fn report_config_error(msg: &str) {
     }
 }
 
+/// Index of the NVIDIA card to show, `None` for the AMD one. `pref` is part of a card's name.
+fn pick_nvidia(pref: &str, nvidia: &[String], amd: &[String]) -> Option<usize> {
+    let has = |n: &String| n.to_lowercase().contains(&pref.trim().to_lowercase());
+    if !pref.trim().is_empty() {
+        if let Some(i) = nvidia.iter().position(has) {
+            return Some(i);
+        }
+        if amd.iter().any(has) {
+            return None;
+        }
+    }
+    (!nvidia.is_empty()).then_some(0)
+}
+
 /// Exit code meaning "start me again right away" (see `--keep-alive`).
 const RESTART_EXIT_CODE: i32 = 3;
 
@@ -1627,9 +1643,9 @@ fn main() -> anyhow::Result<()> {
         println!("CPU: {:?} -> {:?}, cores {:?}/{}", s.cpus().first().map(|c| c.brand().to_string()), sysextra::clean_cpu_name(s.cpus().first().map(|c| c.brand()).unwrap_or("")), s.physical_core_count(), s.cpus().len());
         if let Some(n) = gpu_nvml::NvSensor::new() {
             std::thread::sleep(Duration::from_secs(2));
-            println!("Sensor chosen: {} -> {:?}", n.describe(), n.sample());
+            println!("NVIDIA: {} -> {:?}", n.describe(), n.sample(0));
         } else {
-            println!("Sensor chosen: none");
+            println!("NVIDIA: none");
         }
         println!();
         weather::diag(config.weather_city.as_deref());
@@ -1764,12 +1780,19 @@ fn main() -> anyhow::Result<()> {
 
     // AMD GPU sensor (Edge temperature, ASIC power, fan RPM) via ADL PMLog.
     // Graceful: if the driver isn't present / the GPU isn't AMD, a warning is printed and execution continues (N/A).
-    let gpu_amd = gpu_amd::GpuAmdSensor::with_preference(&opts().pro.amd_adapter);
-    // NVIDIA GPU: temperature/power via NVML (ADL only covers AMD).
+    let gpu_pref = opts().pro.amd_adapter.clone();
+    let gpu_amd = gpu_amd::GpuAmdSensor::with_preference(&gpu_pref);
+    // NVIDIA GPU via NVML (ADL only covers AMD).
     let nvml = gpu_nvml::NvSensor::new();
     if let Some(n) = &nvml {
-        println!("NVIDIA GPU: temperature/power via {}", n.describe());
+        println!("NVIDIA GPU: {} via {}", n.names().join(", "), n.describe());
     }
+    // Which card the dashboard shows: the one asked for (`pro_gpu`), else NVIDIA before
+    // AMD (on such a PC the AMD one is the processor's own graphics).
+    let nv_names: Vec<String> = nvml.as_ref().map(|n| n.names().to_vec()).unwrap_or_default();
+    let amd_names = gpu_amd.names();
+    let nv_index = pick_nvidia(&gpu_pref, &nv_names, &amd_names);
+    set_status("gpus", &nv_names.iter().chain(amd_names.iter()).cloned().collect::<Vec<_>>().join("|"));
     // FPS for any DirectX game via ETW (requires administrator).
     if config.fps_monitor {
         match fps_etw::start() {
@@ -1811,10 +1834,12 @@ fn main() -> anyhow::Result<()> {
     // If one of them fails to initialize (e.g. the GPU Engine counter isn't
     // available on this system), the program keeps running — only that info line
     // shows "N/A", the program doesn't exit.
-    let mut gpu_monitor = gpu::GpuMonitor::new().ok();
-    if gpu_monitor.is_none() {
-        eprintln!("WARNING: GPU usage is not available on this system, the info line will show N/A.");
-    }
+    // The system-wide GPU counter is only opened when the card's own driver reports no load
+    // (reading it means going through every process of the machine).
+    let mut gpu_monitor: Option<Option<gpu::GpuMonitor>> = None;
+    let mut last_pawnio_try = Instant::now();
+    let mut perf = perf::Perf::default();
+    let (mut frames_drawn, mut last_frames) = (0u32, Instant::now());
     let mut netdisk_monitor = netdisk::NetDiskMonitor::new();
     let audio_endpoint = media::AudioMonitor::new().ok();
     if audio_endpoint.is_none() {
@@ -2071,7 +2096,12 @@ fn main() -> anyhow::Result<()> {
         let target_fps = if pro_on && pro_screen.osd_active() { target_fps.max(30.0) } else { target_fps };
         let target_frame_time = Duration::from_secs_f32(1.0 / target_fps);
 
-        let bars = compute_bars(&samples, &hann, fft.as_ref(), &bar_bins, &mut running_max);
+        // the spectrum is only worked out for the screens that show it
+        let bars = if is_idle && !game_on {
+            vec![0.0; NUM_BARS]
+        } else {
+            compute_bars(&samples, &hann, fft.as_ref(), &bar_bins, &mut running_max)
+        };
         for (h, &target) in bar_heights.iter_mut().zip(bars.iter()) {
             if target > *h {
                 *h = target; // attack cepat
@@ -2088,24 +2118,41 @@ fn main() -> anyhow::Result<()> {
         // static call that only reads an OS counter (not an expensive
         // process/CPU/RAM snapshot), so it's safe to call every frame in `draw_status_line`.
         if last_sysinfo_refresh.elapsed() >= SYSINFO_REFRESH_INTERVAL {
+            let step = Instant::now();
             // Measure the elapsed time before resetting — used to compute power draw in Watts.
             let sysinfo_delta_ms = last_sysinfo_refresh.elapsed().as_millis() as u64;
 
             sys.refresh_cpu();
             sys.refresh_memory();
             last_sysinfo_refresh = Instant::now();
+            perf.add("s:sys", step);
+            let s1 = Instant::now();
 
-            if let Some(gpu) = gpu_monitor.as_mut() {
-                latest_gpu_percent = gpu.sample().ok();
-            }
             let (down, up, read, write) = netdisk_monitor.sample();
             latest_net_kb = (down, up);
             latest_disk_mb = (read, write);
+            perf.add("s:netdisk", s1);
+            let s1 = Instant::now();
             if let Some(audio_ep) = audio_endpoint.as_ref() {
                 latest_volume = audio_ep.sample().ok();
             }
 
             // CPU temperature + power (AMD Zen1-Zen4 only, see cpu_sensor.rs).
+            // PawnIO installed after this program started, or its service slower than us at boot:
+            // try again every 20 s instead of showing "--" until the next restart.
+            #[cfg(windows)]
+            {
+                let mut s = cpu_sensor.lock().expect("cpu_sensor lock");
+                if !s.is_open() && last_pawnio_try.elapsed() >= Duration::from_secs(20) {
+                    last_pawnio_try = Instant::now();
+                    if pawnio::state() == "ok" {
+                        *s = cpu_sensor::CpuSensor::new();
+                    }
+                }
+                set_status("pawnio", if s.is_open() { "ok" } else { pawnio::state() });
+            }
+            #[cfg(not(windows))]
+            let _ = &mut last_pawnio_try;
             let sensor = cpu_sensor.lock().expect("cpu_sensor lock");
             latest_cpu_temp = sensor.get_temp_c();
             latest_cpu_power =
@@ -2114,7 +2161,10 @@ fn main() -> anyhow::Result<()> {
             drop(sensor);
 
             // Real-time CPU frequency (see cpu_freq.rs).
+            perf.add("s:cputemp", s1);
+            let s1 = Instant::now();
             latest_cpu_mhz = cpu_freq.sample_mhz();
+            perf.add("s:mhz", s1);
 
             // Weather: just reads whatever the background thread last fetched
             // (non-blocking); stays `None` until the first fetch succeeds.
@@ -2122,20 +2172,29 @@ fn main() -> anyhow::Result<()> {
             latest_ticker = ticker_monitor.sample();
 
             // AMD GPU sensor: Edge temperature, ASIC power, fan RPM via ADL PMLog.
+            let s1 = Instant::now();
             latest_gpu_data = gpu_amd.sample();
-            // NVIDIA takes priority: on a PC with an AMD iGPU, ADL would report the
-            // iGPU's power (with no temperature) and would hide the real NVIDIA card.
-            if let Some(n) = &nvml {
-                let (t, w, c, used, total, fan_pct) = n.sample();
-                if t.is_some() || w.is_some() {
-                    // NVIDIA readings must not inherit AMD iGPU sensor values.
-                    latest_gpu_data = gpu_amd::GpuAmdData::default();
-                    latest_gpu_data.vram_used_mb=used;latest_gpu_data.vram_total_mb=total;latest_gpu_data.fan_pct=fan_pct;
-                    latest_gpu_data.temp_edge_c = t;
-                    latest_gpu_data.power_w = w;
-                    latest_gpu_data.clock_mhz = c;
-                }
+            perf.add("s:amd", s1);
+            if let (Some(n), Some(i)) = (&nvml, nv_index) {
+                let r = n.sample(i);
+                // nothing of the AMD graphics in the processor may leak into these readings
+                latest_gpu_data = gpu_amd::GpuAmdData {
+                    name: r.name.map(|n| n.trim_start_matches("NVIDIA ").to_string()),
+                    load_pct: r.load_pct,
+                    temp_edge_c: r.temp_c,
+                    power_w: r.power_w,
+                    clock_mhz: r.clock_mhz,
+                    vram_used_mb: r.vram_used_mb,
+                    vram_total_mb: r.vram_total_mb,
+                    fan_pct: r.fan_pct,
+                    fan_rpm: r.fan_rpm,
+                    ..Default::default()
+                };
             }
+            latest_gpu_percent = latest_gpu_data.load_pct.or_else(|| {
+                gpu_monitor.get_or_insert_with(|| gpu::GpuMonitor::new().ok()).as_mut().and_then(|g| g.sample().ok())
+            });
+            set_status("gpu_name", latest_gpu_data.name.as_deref().unwrap_or(""));
             #[cfg(windows)]
             {
                 // The game's own frames (ETW). The driver's number is only a stand-in for
@@ -2168,7 +2227,21 @@ fn main() -> anyhow::Result<()> {
                     fps_etw::Status::NotStarted => "disabled",
                 });
             }
+            perf.add("sensors", step);
         }
+        if let Some(r) = perf.report() {
+            set_live("self_cpu", &format!("{:.2}", r.cpu_pct));
+            set_live("self_mem_mb", &r.mem_mb.to_string());
+            set_live("self_threads", &r.threads);
+            set_live("self_steps", &r.steps);
+        }
+        frames_drawn += 1;
+        if last_frames.elapsed() >= Duration::from_secs(5) {
+            set_live("self_fps", &format!("{:.1}{}", frames_drawn as f32 / last_frames.elapsed().as_secs_f32(), if pro_anim { " scrolling" } else { "" }));
+            frames_drawn = 0;
+            last_frames = Instant::now();
+        }
+        let step_draw = Instant::now();
         // "Gaming" mode detection: GPU usage > 50%. Used for two things:
         // swap the "NOW PLAYING" content for the foreground exe name, AND replace the
         // EQ bar/clock area with the performance dashboard (see draw_game_dashboard).
@@ -2339,7 +2412,11 @@ fn main() -> anyhow::Result<()> {
                 uptime_s: System::uptime(),
                 track: track.as_ref(),
             };
+            perf.add("d:data", step_draw);
+            let s1 = Instant::now();
+            pro_screen.static_background = !composite;
             pro_screen.draw(&mut fb, area, &data);
+            perf.add("d:pro", s1);
         }
         let target: &mut Framebuffer = if composite { &mut ui } else { &mut fb };
         if gaming_mode && ui_show.dashboard {
@@ -2426,7 +2503,10 @@ fn main() -> anyhow::Result<()> {
         }
 
         // 4) Send to the screen.
+        perf.add("draw", step_draw);
+        let step_send = Instant::now();
         lcd.send_framebuffer(&hs, &fb, 75)?;
+        perf.add("send", step_send);
         if live_wanted && last_live.elapsed() >= Duration::from_millis(900) {
             last_live = Instant::now();
             write_live_frame(&fb);
@@ -2470,6 +2550,8 @@ fn keep_alive(args: Vec<String>) -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(1500));
         std::env::remove_var("APERTURE_HANDOFF");
     }
+    let file_id = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    let started_from = file_id(&me);
     loop {
         remove_old_files();
         // Always the program file by its own name: after an update renamed the running
@@ -2493,8 +2575,9 @@ fn keep_alive(args: Vec<String>) -> anyhow::Result<()> {
                 println!("aperture-display restarting on request");
                 // After an update this supervisor still runs from the renamed old file: hand
                 // over to a supervisor from the new file, so the old one can be removed.
-                let renamed = me.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".old.exe"));
-                if renamed && exe != me {
+                // (Windows keeps reporting the name this process was started under, so the
+                // file itself is compared with the one seen at the start.)
+                if file_id(&exe) != started_from {
                     let mut next = std::process::Command::new(&exe);
                     next.arg("--keep-alive").args(&args).env("APERTURE_HANDOFF", "1");
                     #[cfg(windows)]
@@ -2642,13 +2725,18 @@ fn render_preview(config: &Config, req: &PreviewReq) -> anyhow::Result<Framebuff
             }
         }
         let track = Arc::new(media::TrackInfo {
-            title: "Lạc Trôi — Đừng làm trái tim anh đau, Ừ Thì ƯỚC MƠ".into(),
+            title: std::env::var("APERTURE_PREVIEW_TITLE").unwrap_or_else(|_| "Lạc Trôi — Đừng làm trái tim anh đau, Ừ Thì ƯỚC MƠ".into()),
             artist: "Sơn Tùng M-TP".into(),
             album: "Album".into(),
             cover: Some(Arc::new(media::CoverArt { width: n, height: n, rgb })),
             timeline: Some(media::Timeline { position_ms: 83_000, duration_ms: 215_000, playing: true, sampled_at: Instant::now() }),
         });
         let mut weather_fc = weather.clone();
+        // APERTURE_PREVIEW_WX=61: a WMO weather code for the preview
+        if let Some(c) = std::env::var("APERTURE_PREVIEW_WX").ok().and_then(|v| v.parse::<u16>().ok()) {
+            weather_fc.code = c;
+            weather_fc.icon = weather_icon::icon_for_code(c);
+        }
         {
             use chrono::Weekday::*;
             use weather_icon::WeatherIcon as I;
@@ -2709,6 +2797,26 @@ fn render_preview(config: &Config, req: &PreviewReq) -> anyhow::Result<Framebuff
             screen.demo_song_popup();
         }
         screen.draw(&mut fb, area, &data);
+        // APERTURE_BENCH=N: time N redraws and N encodes of this layout (development aid).
+        if let Some(n) = std::env::var("APERTURE_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+            let t0 = Instant::now();
+            for i in 0..n {
+                data.cpu_pct = 10.0 + (i % 80) as f32 + 0.5;
+                screen.draw(&mut fb, area, &data);
+            }
+            let draw = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                screen.draw(&mut fb, area, &data);
+            }
+            let same = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                std::hint::black_box(fb.rotated(aperture::Rotation::R180).to_jpeg(75).map(|j| j.len()).unwrap_or(0));
+            }
+            let enc = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            println!("BENCH {:<10} redraw {draw:6.2} ms   unchanged {same:5.2} ms   rotate+jpeg {enc:5.2} ms", o.pro.layouts.first().map(|l| l.name()).unwrap_or("?"));
+        }
     }
     let target: &mut Framebuffer = if composite { &mut ui } else { &mut fb };
 
@@ -5008,5 +5116,21 @@ mod layout_tests {
                 [format!("P6\n{} {}\n255\n", fb.width(), fb.height()).into_bytes(), fb.as_bytes().to_vec()].concat(),
             ).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod gpu_pick_tests {
+    use super::pick_nvidia;
+
+    #[test]
+    fn the_card_asked_for_wins() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (nv, amd) = (v(&["NVIDIA GeForce RTX 5070 Ti", "NVIDIA T400"]), v(&["AMD Radeon(TM) Graphics"]));
+        assert_eq!(pick_nvidia("", &nv, &amd), Some(0));
+        assert_eq!(pick_nvidia("t400", &nv, &amd), Some(1));
+        assert_eq!(pick_nvidia("Radeon", &nv, &amd), None);
+        assert_eq!(pick_nvidia("9070 XT", &nv, &amd), Some(0));
+        assert_eq!(pick_nvidia("", &[], &amd), None);
     }
 }

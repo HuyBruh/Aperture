@@ -100,6 +100,22 @@ fn load_api() -> Option<Api> {
     }
 }
 
+/// Why the driver cannot be used, for the settings app: "ok", "not_installed",
+/// "needs_admin" (this program runs without administrator rights) or "not_running".
+pub fn state() -> &'static str {
+    let Some(api) = load_api() else { return "not_installed" };
+    let mut handle = HANDLE::default();
+    let hr = unsafe { (api.open)(&mut handle) };
+    if succeeded(hr) {
+        unsafe { (api.close)(handle) };
+        return "ok";
+    }
+    match hr as u32 {
+        0x8007_0005 => "needs_admin", // E_ACCESSDENIED
+        _ => "not_running",
+    }
+}
+
 /// A loaded PawnIO module — in this program it always holds the AMD Family
 /// 17h (Zen1–Zen4) module embedded at compile time (see `cpu_sensor.rs`).
 pub struct PawnIo {

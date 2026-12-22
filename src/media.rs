@@ -91,6 +91,74 @@ pub fn decode_cover(bytes: &[u8]) -> Option<CoverArt> {
     Some(CoverArt { width: out.width(), height: out.height(), rgb: out.into_raw() })
 }
 
+/// Players that do not register with the Windows media controls: (exe, name in the title).
+#[allow(dead_code)] // Windows only (tested everywhere)
+const TITLE_PLAYERS: &[(&str, &str)] = &[
+    ("jetaudio", "jetaudio"),
+    ("jetvidcnv", "jetaudio"),
+    ("winamp", "winamp"),
+    ("wacup", "wacup"),
+    ("foobar2000", "foobar2000"),
+    ("aimp", "aimp"),
+    ("vlc", "vlc media player"),
+    ("musicbee", "musicbee"),
+    ("mediamonkey", "mediamonkey"),
+    ("mediamonkeyengine", "mediamonkey"),
+    ("mpc-hc64", "media player classic"),
+    ("mpc-hc", "media player classic"),
+    ("mpc-be64", "mpc-be"),
+    ("mpc-be", "mpc-be"),
+    ("potplayermini64", "potplayer"),
+    ("potplayermini", "potplayer"),
+    ("kmplayer64", "kmplayer"),
+    ("kmplayer", "kmplayer"),
+    ("gom", "gom player"),
+    ("xmplay", "xmplay"),
+    ("clementine", "clementine"),
+    ("strawberry", "strawberry"),
+];
+
+/// (artist, title) out of the window title of one of [`TITLE_PLAYERS`]; `None` when it only
+/// says the player's name (nothing playing) or that it is stopped / paused.
+#[allow(dead_code)]
+fn track_from_title(exe: &str, window: &str) -> Option<(String, String)> {
+    let app = TITLE_PLAYERS.iter().find(|p| p.0.eq_ignore_ascii_case(exe))?.1;
+    let low = window.to_lowercase();
+    if ["[stopped]", "[paused]", "(paused)", "- stopped", "- paused"].iter().any(|s| low.contains(s)) {
+        return None;
+    }
+    // "[foobar2000 v2.1]" and similar suffixes
+    let mut t = window.trim().to_string();
+    if let Some(i) = t.rfind('[') {
+        if t[i..].to_lowercase().contains(app) {
+            t.truncate(i);
+        }
+    }
+    // the player's own name is one " - " part of the title
+    let mut parts: Vec<&str> = t.split(" - ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    parts.retain(|p| {
+        let l = p.to_lowercase();
+        !(l.starts_with(app) || (l.ends_with(app) && l.len() < app.len() + 12))
+    });
+    if parts.is_empty() {
+        return None;
+    }
+    // "12. Artist" (playlist number) and "song.mp3" (no tags: the file name)
+    let first = parts[0];
+    let digits = first.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 && digits <= 5 && first[digits..].starts_with(". ") {
+        parts[0] = first[digits + 2..].trim();
+    }
+    let joined = parts[1..].join(" - ");
+    let strip = |s: &str| {
+        let l = s.to_lowercase();
+        let ext = ["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "ape", "mp4", "mkv", "avi", "webm"].iter().find(|e| l.ends_with(&format!(".{e}")));
+        ext.map_or(s, |e| &s[..s.len() - e.len() - 1]).trim().to_string()
+    };
+    let (artist, title) = if joined.is_empty() { (String::new(), strip(parts[0])) } else { (parts[0].to_string(), strip(&joined)) };
+    (!title.is_empty()).then_some((artist, title))
+}
+
 /// One `playerctl metadata` reading (Linux/MPRIS), split into fields.
 #[allow(dead_code)] // only the Linux watcher uses it (tests run everywhere)
 #[derive(Debug, PartialEq)]
@@ -233,7 +301,8 @@ mod imp {
                 }
                 let mut cache = CoverCache::default();
                 loop {
-                    let info = query_track(&mut cache).ok().flatten();
+                    // no media session: players that only show the song in their window title
+                    let info = query_track(&mut cache).ok().flatten().or_else(track_from_windows);
                     if let Ok(mut guard) = shared_clone.lock() {
                         *guard = info.as_ref().map(|t| now_playing_string(&t.title, &t.artist));
                     }
@@ -247,10 +316,49 @@ mod imp {
         Ok((shared, track))
     }
 
+    /// The song named in the window title of a player such as jetAudio, Winamp or VLC.
+    fn track_from_windows() -> Option<TrackInfo> {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId};
+        unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            // every player title that names a song is longer than this
+            if n >= 5 {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let list = &mut *(out.0 as *mut Vec<(u32, String)>);
+                list.push((pid, String::from_utf16_lossy(&buf[..n as usize])));
+            }
+            BOOL(1)
+        }
+        let mut list: Vec<(u32, String)> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut list as *mut _ as isize));
+        }
+        let mut names: std::collections::HashMap<u32, Option<String>> = std::collections::HashMap::new();
+        let (artist, title) = list.iter().find_map(|(pid, text)| {
+            let exe = names.entry(*pid).or_insert_with(|| crate::foreground::exe_name_of(*pid)).clone()?;
+            super::track_from_title(&exe, text)
+        })?;
+        Some(TrackInfo { title, artist, album: String::new(), cover: None, timeline: None })
+    }
+
     fn query_track(cache: &mut CoverCache) -> anyhow::Result<Option<TrackInfo>> {
         let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
-        let Ok(session) = manager.GetCurrentSession() else {
-            return Ok(None);
+        let playing = |s: &GlobalSystemMediaTransportControlsSession| {
+            s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        };
+        // Windows' "current" session can be a paused browser tab while another player plays
+        let current = manager.GetCurrentSession().ok();
+        let other = || manager.GetSessions().ok()?.into_iter().find(|s| playing(s));
+        let session = match current {
+            Some(s) if playing(&s) => s,
+            Some(s) => other().unwrap_or(s),
+            None => match other() {
+                Some(s) => s,
+                None => return Ok(None),
+            },
         };
         let props = session.TryGetMediaPropertiesAsync()?.get()?;
 
@@ -488,6 +596,22 @@ pub use imp::{spawn_track_watcher, AudioMonitor};
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn songs_are_read_from_player_window_titles() {
+        let t = |exe: &str, w: &str| super::track_from_title(exe, w).map(|(a, b)| format!("{a}|{b}"));
+        assert_eq!(t("JetAudio", "Queen - Bohemian Rhapsody - jetAudio").as_deref(), Some("Queen|Bohemian Rhapsody"));
+        assert_eq!(t("jetaudio", "jetAudio - Queen - Bohemian Rhapsody").as_deref(), Some("Queen|Bohemian Rhapsody"));
+        assert_eq!(t("jetaudio", "jetAudio"), None);
+        assert_eq!(t("winamp", "12. Daft Punk - One More Time - Winamp").as_deref(), Some("Daft Punk|One More Time"));
+        assert_eq!(t("winamp", "12. Daft Punk - One More Time - Winamp [Paused]"), None);
+        assert_eq!(t("foobar2000", "Air - [Moon Safari #01] La femme d'argent [foobar2000 v2.1]").as_deref(), Some("Air|[Moon Safari #01] La femme d'argent"));
+        assert_eq!(t("foobar2000", "foobar2000 v2.1"), None);
+        assert_eq!(t("vlc", "holiday.mp4 - VLC media player").as_deref(), Some("|holiday"));
+        assert_eq!(t("vlc", "VLC media player"), None);
+        assert_eq!(t("chrome", "Song - Artist - YouTube"), None);
+    }
+
     use super::*;
 
     fn png_bytes(w: u32, h: u32) -> Vec<u8> {

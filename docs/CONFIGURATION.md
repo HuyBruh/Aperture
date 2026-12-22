@@ -24,6 +24,7 @@ flip = false
 | `pro_song_popup` | Whether a song change briefly overlays a cover/title card |
 | `pro_style` | `cards`, `glass`, `flat`; used by the original Classic/Cockpit/Focus renderers |
 | `pro_fan_sensor` | CPU fan: a motherboard header (`NCT6687D / CPU Fan`) or an external sensor label; omit for automatic |
+| `pro_gpu` | Which graphics card to show: part of its name (`5070 Ti`); omit for automatic (NVIDIA before AMD, then the most memory). `pro_amd_adapter` still works [restart] |
 | `fps_ignore` | Extra programs never measured as the game, comma separated; `none` disables the built-in list [restart] |
 | `update_check` | `false` stops the settings app from asking GitHub for a newer release when it opens |
 | `weather_city` | Optional fixed city; requires restart |

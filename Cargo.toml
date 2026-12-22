@@ -1,6 +1,6 @@
 [package]
 name = "aperture"
-version = "4.3.1"
+version = "4.4.0"
 edition = "2021"
 description = "Aperture: a native system display and design collection for Thermalright Trofeo Vision"
 repository = "https://github.com/HuyBruh/Aperture"
@@ -16,7 +16,11 @@ flate2 = "1"
 # Smooth (anti-aliased) text for the `tiles` layout (`tiles_font = smooth`): pure-Rust
 # TrueType rasterizer; the embedded font is Chakra Petch (SIL OFL, see assets/OFL.txt).
 fontdue = { version = "0.9", default-features = false }
-jpeg-encoder = "0.5"
+# Song titles in scripts the embedded fonts do not cover (Japanese, Korean, Cyrillic, ...):
+# glyphs of a system font, outlined one by one (fontdue would unpack all 60,000 of them).
+ab_glyph = "0.2"
+# simd: AVX2 color conversion and DCT where the CPU has it (every frame is a JPEG)
+jpeg-encoder = { version = "0.5", features = ["simd"] }
 # Background decoding (JPEG/PNG/BMP/GIF) for the `background` option; videos
 # go through external ffmpeg instead (see src/background.rs).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp"] }
@@ -55,6 +59,7 @@ wasapi = "0.24.0"
 # stable across the 0.5x/0.6x series.
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Foundation_Collections",
     "Win32_System_Performance",
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Time",

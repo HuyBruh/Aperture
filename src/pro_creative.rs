@@ -579,6 +579,8 @@ fn cluster(p: &mut Painter, w: f32, h: f32, sc: &Scale, d: &Data, v: &Vm, hist: 
     let cy = m + mp;
     match (cover, d.track) {
         (Some(c), Some(_)) => blit_cover(p, c, cx, cy, cs, 14.0 * k),
+        // no song: a quiet note in the middle of the panel, no empty picture frame
+        (_, None) => music_note(p, rx + side / 2.0, m + ih / 2.0 - 24.0 * k, 64.0 * k, ink.dim),
         _ => {
             p.layer.fill_rrect((cx, cy, cs, cs), 14.0 * k, &|t| lerp_rgb((40, 42, 52), (24, 25, 32), t), 255);
             music_note(p, cx + cs / 2.0, cy + cs / 2.0, cs * 0.28, ink.dim);
@@ -602,7 +604,7 @@ fn cluster(p: &mut Painter, w: f32, h: f32, sc: &Scale, d: &Data, v: &Vm, hist: 
             p.text(tx, ab, &a, 15.0 * k, W::Regular, ink.muted, 255);
         }
         None => {
-            p.text(tx, tb, "Nothing playing", 18.0 * k, W::Regular, ink.dim, 255);
+            text_c(p, rx + side / 2.0, m + ih / 2.0 + 52.0 * k, "Nothing playing", 16.0 * k, W::Regular, ink.dim);
         }
     }
 

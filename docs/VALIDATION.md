@@ -1,5 +1,21 @@
 # Validation — Aperture 4.0
 
+## 4.4.0 — 22 December 2026
+
+Windows binaries cross-compiled on Linux (Rust 1.97, x86_64-pc-windows-gnu, mingw-w64 GCC 13)
+and run on the author's PC (Ryzen 7 5700X3D, RX 6900 XT, MSI NCT6687D, LCD attached), with the
+status file and the live view read back. First check of **FPS inside a running game**: Path of
+Exile, 113-115 FPS, "DirectX 10-12". The live picture of the panel (Cluster) was inspected.
+
+Main thread of the display program at 4 frames per second, from the program's own counters
+(10 s windows; background load on the PC differed between runs): 8-10 % of one CPU thread before
+this release's drawing work, 3-5.5 % after it. Private memory 77 MB before, 40 MB after. Redraw time per layout on a Linux
+machine: 6-10 ms before, 1.5-5 ms after, with pictures compared pixel by pixel (differences
+only from the moving clock and a handful of edge pixels).
+
+Not verified: NVIDIA cards, PCs with two GPUs, jetAudio itself, the Fix it repair on a PC
+without PawnIO, and the new Linux readings on real hardware.
+
 ## 4.3.1 — 21 December 2026 (Linux package)
 
 Built on Ubuntu 24.04 (glibc 2.39, Rust 1.97). Checked without the LCD attached:

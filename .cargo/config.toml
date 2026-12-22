@@ -1,0 +1,4 @@
+# SSE4.2 level (every x86-64 CPU since about 2009): rounding and flooring become single
+# instructions. Without it the Windows GNU build calls slow C library functions for them.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v2"]

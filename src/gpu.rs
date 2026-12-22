@@ -109,17 +109,29 @@ mod imp {
                 }
 
                 let items = std::slice::from_raw_parts(items_ptr, item_count as usize);
-                let mut total = 0.0f64;
+                // One entry per process and engine ("pid_1_luid_0x0_0xC85A_phys_0_eng_0_engtype_3D").
+                // Added up per engine of each card, then the busiest one, as Task Manager
+                // does: an iGPU and a graphics card must not be added together.
+                let mut engines: Vec<(String, f64)> = Vec::new();
                 for item in items {
                     if item.szName.is_null() {
                         continue;
                     }
+                    let value = item.FmtValue.Anonymous.doubleValue;
+                    if value <= 0.0 {
+                        continue;
+                    }
                     let name = item.szName.to_string().unwrap_or_default();
-                    if name.to_ascii_lowercase().contains("engtype_3d") {
-                        total += item.FmtValue.Anonymous.doubleValue;
+                    if !name.to_ascii_lowercase().ends_with("engtype_3d") {
+                        continue;
+                    }
+                    let engine = name.find("luid_").map_or(name.as_str(), |i| &name[i..]).to_string();
+                    match engines.iter_mut().find(|e| e.0 == engine) {
+                        Some(e) => e.1 += value,
+                        None => engines.push((engine, value)),
                     }
                 }
-                Ok(total.clamp(0.0, 100.0) as f32)
+                Ok(engines.iter().map(|e| e.1).fold(0.0, f64::max).clamp(0.0, 100.0) as f32)
             }
         }
     }

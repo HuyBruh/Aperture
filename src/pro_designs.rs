@@ -308,7 +308,7 @@ fn glow_text(p: &mut Painter, x: f32, base: f32, text: &str, cap: f32, wt: W, c:
 
 /// Rectangle filled with an even color (not rounded), any float position.
 fn rect(p: &mut Painter, r: R, c: Rgb, a: u8) {
-    p.layer.fill_rrect(r, 0.0, &move |_| c, a);
+    p.layer.fill_rrect_solid(r, 0.0, c, a);
 }
 
 /// Segmented bar: `n` blocks, `frac` of them lit, colored by `col(i / n)`.
@@ -1179,7 +1179,7 @@ fn dots(p: &mut Painter, w: f32, h: f32, sc: &Scale, d: &Data, v: &Vm, cover: Op
     let cell_w = (left_w - hero_w) / 7.0;
     // dotted separators
     let sep = |p: &mut Painter, x0: f32, y0: f32, x1: f32, y1: f32| {
-        let n = (((x1 - x0).hypot(y1 - y0)) / (7.0 * k)) as i32;
+        let n = (((x1 - x0).hyp(y1 - y0)) / (7.0 * k)) as i32;
         for i in 0..=n {
             let t = i as f32 / n.max(1) as f32;
             circle(p, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 1.1 * k, WHITE, 70);
@@ -1290,7 +1290,7 @@ fn cached_bg(p: &mut Painter, key: String, make: &dyn Fn(&mut Painter)) {
 fn blob(p: &mut Painter, cx: f32, cy: f32, r: f32, c: Rgb, alpha: f32) {
     for py in ((cy - r).floor() as i32)..((cy + r).ceil() as i32) {
         for px in ((cx - r).floor() as i32)..((cx + r).ceil() as i32) {
-            let dd = ((px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy) / r).min(1.0);
+            let dd = ((px as f32 + 0.5 - cx).hyp(py as f32 + 0.5 - cy) / r).min(1.0);
             let f = (1.0 - dd) * (1.0 - dd);
             let a = (alpha * f) as u8;
             if a > 0 {

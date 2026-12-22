@@ -447,6 +447,11 @@ impl CpuSensor {
         CpuSensor { inner: None }
     }
 
+    /// Whether the driver / kernel interface was opened.
+    pub fn is_open(&self) -> bool {
+        self.inner.is_some()
+    }
+
     /// CPU package temperature in °C. `None` if the sensor is unavailable.
     pub fn get_temp_c(&self) -> Option<f32> {
         #[cfg(windows)]

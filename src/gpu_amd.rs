@@ -99,6 +99,7 @@ mod imp {
     pub(super) const PMLOG_TEMPERATURE_HOTSPOT: usize = 27;
     pub(super) const PMLOG_FAN_RPM: usize = 14;
     pub(super) const PMLOG_ASIC_POWER: usize = 23;
+    pub(super) const PMLOG_ACTIVITY_GFX: usize = 19;
     pub(super) const PMLOG_CLK_GFXCLK: usize = 1;
     pub(super) const PMLOG_CLK_MEMCLK: usize = 2;
     pub(super) const PMLOG_FAN_PERCENTAGE: usize = 15;
@@ -173,6 +174,7 @@ mod imp {
         vram_usage_fn: Option<AdlVramUsageFn>,
         vram_total_mb: Option<i32>,
         name: Option<String>,
+        pub(super) all_names: Vec<String>,
     }
 
     impl GpuAmdInner {
@@ -235,6 +237,15 @@ mod imp {
                     memory_info.filter(|read| read(context, index, &mut info) == 0)
                         .map_or(0, |_| info.memory_size.max(0))
                 };
+                // one physical card appears once per display output
+                let mut all_names: Vec<String> = Vec::new();
+                for a in adapters.iter().filter(|a| a.present != 0 && a.vendor_id == 1002) {
+                    let bytes: Vec<u8> = a.adapter_name.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
+                    let n = String::from_utf8_lossy(&bytes).trim().to_owned();
+                    if !n.is_empty() && !all_names.contains(&n) {
+                        all_names.push(n);
+                    }
+                }
                 let chosen = adapters.iter()
                     .filter(|adapter| adapter.present != 0 && adapter.vendor_id == 1002)
                     .map(|adapter| {
@@ -316,6 +327,7 @@ mod imp {
                     vram_usage_fn,
                     vram_total_mb,
                     name,
+                    all_names,
                 })
             }
         }
@@ -369,6 +381,7 @@ mod imp {
                 vram_used_mb,
                 vram_total_mb: self.vram_total_mb,
                 name: self.name.clone(),
+                load_pct: get(PMLOG_ACTIVITY_GFX).filter(|v| (0..=100).contains(v)).map(|v| v as f32),
             }
         }
 
@@ -427,28 +440,81 @@ mod imp {
         hotspot_path: Option<PathBuf>,
         power_path: Option<PathBuf>,
         fan_path: Option<PathBuf>,
+        clock_path: Option<PathBuf>,
+        busy_path: Option<PathBuf>,
+        vram_used_path: Option<PathBuf>,
+        vram_total_mb: Option<i32>,
+        name: Option<String>,
+        pub(super) all_names: Vec<String>,
     }
 
     impl GpuAmdInner {
-        pub(super) fn new() -> Option<Self> {
-            let hwmon_dir = find_amd_gpu_hwmon()?;
-            let edge_path = temp_path_for(&hwmon_dir, "edge", 1);
-            let hotspot_path = temp_path_for(&hwmon_dir, "junction", 2);
-            let power_path = existing(hwmon_dir.join("power1_average"))
-                .or_else(|| existing(hwmon_dir.join("power1_input")));
-            let fan_path = existing(hwmon_dir.join("fan1_input"));
-            Some(Self { edge_path, hotspot_path, power_path, fan_path })
+        pub(super) fn new(preferred: &str) -> Option<Self> {
+            let cards: Vec<(PathBuf, String, i64)> = amd_cards()
+                .into_iter()
+                .map(|dev| {
+                    let name = card_name(&dev).unwrap_or_else(|| "AMD Radeon".into());
+                    let vram = read_i64(&dev.join("mem_info_vram_total")).unwrap_or(0);
+                    (dev, name, vram)
+                })
+                .collect();
+            let want = preferred.trim().to_lowercase();
+            // the card asked for, else the one with the most memory (never the iGPU)
+            let (dev, name, vram) = cards.iter().max_by_key(|c| (!want.is_empty() && c.1.to_lowercase().contains(&want), c.2))?.clone();
+            let hwmon = fs::read_dir(dev.join("hwmon")).ok()?.flatten().next()?.path();
+            Some(Self {
+                edge_path: temp_path_for(&hwmon, "edge", 1),
+                hotspot_path: temp_path_for(&hwmon, "junction", 2),
+                power_path: existing(hwmon.join("power1_average")).or_else(|| existing(hwmon.join("power1_input"))),
+                fan_path: existing(hwmon.join("fan1_input")),
+                clock_path: existing(hwmon.join("freq1_input")),
+                busy_path: existing(dev.join("gpu_busy_percent")),
+                vram_used_path: existing(dev.join("mem_info_vram_used")),
+                vram_total_mb: (vram > 0).then_some((vram / 1_048_576) as i32),
+                name: Some(name),
+                all_names: cards.into_iter().map(|c| c.1).collect(),
+            })
         }
 
         pub(super) fn sample(&self) -> super::GpuAmdData {
+            let get = |p: &Option<PathBuf>, div: i64| p.as_deref().and_then(read_i64).map(|v| (v / div) as i32);
             super::GpuAmdData {
-                temp_edge_c: self.edge_path.as_deref().and_then(read_i64).map(|m| (m / 1000) as i32),
-                temp_hotspot_c: self.hotspot_path.as_deref().and_then(read_i64).map(|m| (m / 1000) as i32),
-                power_w: self.power_path.as_deref().and_then(read_i64).map(|u| (u / 1_000_000) as i32),
-                fan_rpm: self.fan_path.as_deref().and_then(read_i64).map(|v| v as i32),
+                temp_edge_c: get(&self.edge_path, 1000),
+                temp_hotspot_c: get(&self.hotspot_path, 1000),
+                power_w: get(&self.power_path, 1_000_000),
+                fan_rpm: get(&self.fan_path, 1),
+                clock_mhz: get(&self.clock_path, 1_000_000),
+                vram_used_mb: get(&self.vram_used_path, 1_048_576),
+                vram_total_mb: self.vram_total_mb,
+                name: self.name.clone(),
+                load_pct: get(&self.busy_path, 1).map(|v| v.clamp(0, 100) as f32),
                 ..Default::default()
             }
         }
+    }
+
+    /// `/sys/class/drm/cardN/device` of every AMD card.
+    fn amd_cards() -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir("/sys/class/drm") else { return Vec::new() };
+        let mut v: Vec<PathBuf> = rd
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.strip_prefix("card").is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+            })
+            .map(|e| e.path().join("device"))
+            .filter(|d| fs::read_to_string(d.join("vendor")).is_ok_and(|v| v.trim().eq_ignore_ascii_case("0x1002")))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Marketing name from libdrm's table ("73BF,\tC0,\tAMD Radeon RX 6900 XT").
+    fn card_name(dev: &Path) -> Option<String> {
+        let id = |f: &str| fs::read_to_string(dev.join(f)).ok().map(|s| s.trim().trim_start_matches("0x").to_uppercase());
+        let (device, rev) = (id("device")?, id("revision")?);
+        let table = fs::read_to_string("/usr/share/libdrm/amdgpu.ids").ok()?;
+        super::name_in_table(&table, &device, &rev)
     }
 
     fn existing(path: PathBuf) -> Option<PathBuf> {
@@ -457,36 +523,6 @@ mod imp {
 
     fn read_i64(path: &Path) -> Option<i64> {
         fs::read_to_string(path).ok()?.trim().parse().ok()
-    }
-
-    /// Find the hwmon folder (`/sys/class/drm/cardN/device/hwmon/hwmonM`) for
-    /// the card with PCI vendor ID `0x1002` (AMD/ATI). Usually there is only
-    /// 1 hwmonM subfolder inside `device/hwmon/`.
-    fn find_amd_gpu_hwmon() -> Option<PathBuf> {
-        let entries = fs::read_dir("/sys/class/drm").ok()?;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let Some(suffix) = name.strip_prefix("card") else { continue };
-            if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-
-            let device_dir = entry.path().join("device");
-            let is_amd = fs::read_to_string(device_dir.join("vendor"))
-                .map(|v| v.trim().eq_ignore_ascii_case("0x1002"))
-                .unwrap_or(false);
-            if !is_amd {
-                continue;
-            }
-
-            if let Ok(hwmon_entries) = fs::read_dir(device_dir.join("hwmon")) {
-                if let Some(hw) = hwmon_entries.flatten().next() {
-                    return Some(hw.path());
-                }
-            }
-        }
-        None
     }
 
     /// Find the `tempN_input` whose label (`tempN_label`) contains
@@ -512,6 +548,16 @@ mod imp {
 }
 
 // ---------------------------------------------------------------------------
+
+/// Looks up "DEVICE, REVISION, name" in libdrm's `amdgpu.ids`.
+#[allow(dead_code)] // Linux only (tested everywhere)
+fn name_in_table(table: &str, device: &str, rev: &str) -> Option<String> {
+    table.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+        let mut f = l.splitn(3, ',').map(str::trim);
+        let (d, r, n) = (f.next()?, f.next()?, f.next()?);
+        (d.eq_ignore_ascii_case(device) && r.eq_ignore_ascii_case(rev) && !n.is_empty()).then(|| n.to_string())
+    })
+}
 
 /// Result of one AMD GPU sensor reading.
 /// All fields are `Option` — `None` if the sensor is not supported by this
@@ -542,6 +588,8 @@ pub struct GpuAmdData {
     pub vram_total_mb: Option<i32>,
     /// Adapter name reported by the driver ("AMD Radeon RX 6600").
     pub name: Option<String>,
+    /// Load of this very card, from its driver (`None` = use the system-wide counter).
+    pub load_pct: Option<f32>,
 }
 
 #[cfg(windows)]
@@ -563,6 +611,7 @@ impl GpuAmdSensor {
     /// AMD GPU), print a warning and continue (sensor N/A).
     pub fn new() -> Self { Self::with_preference("") }
 
+    /// `preferred`: part of a card's name; otherwise the card with the most memory.
     pub fn with_preference(_preferred: &str) -> Self {
         #[cfg(windows)]
         {
@@ -578,7 +627,7 @@ impl GpuAmdSensor {
 
         #[cfg(target_os = "linux")]
         {
-            let inner = imp::GpuAmdInner::new();
+            let inner = imp::GpuAmdInner::new(_preferred);
             if inner.is_none() {
                 eprintln!(
                     "AMD GPU hwmon: not available — make sure the GPU is AMD and the \
@@ -604,6 +653,15 @@ impl GpuAmdSensor {
         GpuAmdData::default()
     }
 
+    /// The AMD cards of this machine, by name.
+    pub fn names(&self) -> Vec<String> {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(inner) = &self.inner {
+            return inner.all_names.clone();
+        }
+        Vec::new()
+    }
+
     /// Raw dump of every sensor (for `--diag`).
     pub fn dump(&self) -> String {
         #[cfg(windows)]
@@ -611,5 +669,18 @@ impl GpuAmdSensor {
             return inner.dump();
         }
         String::from("ADL: not available\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_in_table;
+
+    #[test]
+    fn card_names_come_from_the_libdrm_table() {
+        let t = "# List of AMDGPU IDs\n1.0.0\n73BF,\tC0,\tAMD Radeon RX 6900 XT\n73BF,\tC1,\tAMD Radeon RX 6800 XT\n";
+        assert_eq!(name_in_table(t, "73BF", "C0").as_deref(), Some("AMD Radeon RX 6900 XT"));
+        assert_eq!(name_in_table(t, "73bf", "c1").as_deref(), Some("AMD Radeon RX 6800 XT"));
+        assert_eq!(name_in_table(t, "73BF", "FF"), None);
     }
 }

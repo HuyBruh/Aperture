@@ -56,6 +56,7 @@ pub fn spawn_watcher() -> SharedExtra {
         // (PawnIO installed later, or the bus busy at start)
         let mut board: Option<crate::superio::Reader> = None;
         let mut board_retry = 0u32;
+        let mut ext_misses = 0u32;
         loop {
             if board.is_none() && board_retry == 0 {
                 board = crate::superio::Reader::open();
@@ -65,8 +66,10 @@ pub fn spawn_watcher() -> SharedExtra {
             let fans = board.as_mut().and_then(|b| b.read());
             let ext = if wait_ext == 0 {
                 let e = aperture::sensors_ext::read_any();
+                // neither program runs: look again after 10 s, then once a minute
+                ext_misses = if e.is_none() { ext_misses + 1 } else { 0 };
                 if e.is_none() {
-                    wait_ext = 10;
+                    wait_ext = if ext_misses > 6 { 60 } else { 10 };
                 }
                 Some(e)
             } else {
@@ -184,9 +187,17 @@ fn disk_temperature(mount: &str) -> Option<i32> {
         .find(|t| (1..=120).contains(t))
 }
 
+/// The hottest NVMe drive (or SATA drive with the `drivetemp` module) in hwmon.
 #[cfg(not(windows))]
 fn disk_temperature(_mount: &str) -> Option<i32> {
-    None
+    std::fs::read_dir("/sys/class/hwmon")
+        .ok()?
+        .flatten()
+        .filter(|e| std::fs::read_to_string(e.path().join("name")).is_ok_and(|n| matches!(n.trim(), "nvme" | "drivetemp")))
+        .filter_map(|e| std::fs::read_to_string(e.path().join("temp1_input")).ok()?.trim().parse::<i32>().ok())
+        .map(|m| m / 1000)
+        .filter(|t| (1..=120).contains(t))
+        .max()
 }
 
 /// "AMD Ryzen 7 5800X 8-Core Processor" -> "AMD Ryzen 7 5800X".

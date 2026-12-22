@@ -19,7 +19,7 @@ use super::*;
 use crate::gpu_amd::GpuAmdData;
 use crate::media::TrackInfo;
 use crate::sysextra::DiskInfo;
-use crate::tiles::{gradient_at, lerp_rgb, rrect_cov, FontStyle, Layer, Painter, W};
+use crate::tiles::{gradient_at, lerp_rgb, ring_pixels, rrect_cov, Fast, FontStyle, Layer, Painter, W};
 use crate::weather::WeatherSnapshot;
 use crate::weather_icon::{self, WeatherIcon};
 use chrono::Timelike;
@@ -102,6 +102,54 @@ pub const THEMES: &[Theme] = &[
         cpu: [(255, 0, 153), (255, 110, 199)], gpu: [(0, 229, 255), (140, 250, 255)], ram: [(190, 60, 255), (226, 150, 255)],
         ssd: [(255, 214, 0), (255, 240, 140)], net: [(0, 255, 140), (140, 255, 200)], up: (0, 229, 255), fps: (255, 230, 0), time: (255, 110, 199),
     },
+    // green, violet and ice over a polar night
+    Theme {
+        name: "aurora", bg: (6, 11, 20), panel: (15, 24, 38), text: (236, 246, 244), muted: (163, 184, 190), dim: (119, 144, 154),
+        cpu: [(52, 211, 153), (167, 243, 208)], gpu: [(129, 140, 248), (199, 210, 254)], ram: [(34, 211, 238), (165, 243, 252)],
+        ssd: [(240, 171, 252), (245, 208, 254)], net: [(45, 212, 191), (153, 246, 228)], up: (199, 210, 254), fps: (167, 243, 208), time: (236, 246, 244),
+    },
+    // coral, amber and rose on deep plum
+    Theme {
+        name: "sunset", bg: (20, 10, 20), panel: (33, 20, 32), text: (251, 239, 234), muted: (201, 169, 176), dim: (156, 123, 136),
+        cpu: [(251, 113, 133), (254, 205, 211)], gpu: [(251, 146, 60), (254, 215, 170)], ram: [(232, 121, 249), (245, 208, 254)],
+        ssd: [(251, 191, 36), (253, 230, 138)], net: [(244, 114, 182), (251, 207, 232)], up: (254, 215, 170), fps: (253, 230, 138), time: (251, 239, 234),
+    },
+    // the Nord palette: frost blues on polar night
+    Theme {
+        name: "nord", bg: (36, 41, 51), panel: (46, 52, 64), text: (236, 239, 244), muted: (184, 194, 212), dim: (140, 153, 176),
+        cpu: [(136, 192, 208), (197, 228, 236)], gpu: [(163, 190, 140), (207, 224, 191)], ram: [(180, 142, 173), (222, 198, 218)],
+        ssd: [(235, 203, 139), (245, 227, 190)], net: [(129, 161, 193), (186, 204, 224)], up: (143, 188, 187), fps: (235, 203, 139), time: (236, 239, 244),
+    },
+    // the Dracula palette: purple, pink and cyan
+    Theme {
+        name: "dracula", bg: (30, 31, 41), panel: (40, 42, 54), text: (248, 248, 242), muted: (188, 194, 220), dim: (141, 150, 189),
+        cpu: [(189, 147, 249), (224, 204, 255)], gpu: [(139, 233, 253), (207, 246, 255)], ram: [(255, 121, 198), (255, 196, 230)],
+        ssd: [(255, 184, 108), (255, 221, 184)], net: [(80, 250, 123), (180, 255, 200)], up: (139, 233, 253), fps: (241, 250, 140), time: (248, 248, 242),
+    },
+    // the Gruvbox palette: warm retro
+    Theme {
+        name: "gruvbox", bg: (29, 32, 33), panel: (40, 40, 40), text: (251, 241, 199), muted: (201, 185, 154), dim: (156, 141, 120),
+        cpu: [(254, 128, 25), (251, 192, 138)], gpu: [(184, 187, 38), (221, 224, 140)], ram: [(211, 134, 155), (235, 193, 205)],
+        ssd: [(250, 189, 47), (252, 222, 154)], net: [(142, 192, 124), (198, 224, 189)], up: (131, 165, 152), fps: (250, 189, 47), time: (251, 241, 199),
+    },
+    // the Catppuccin Mocha palette: pastels on warm navy
+    Theme {
+        name: "mocha", bg: (24, 24, 37), panel: (30, 30, 46), text: (205, 214, 244), muted: (170, 178, 208), dim: (131, 139, 169),
+        cpu: [(203, 166, 247), (230, 213, 252)], gpu: [(137, 180, 250), (197, 218, 253)], ram: [(245, 194, 231), (250, 225, 243)],
+        ssd: [(250, 179, 135), (253, 217, 196)], net: [(166, 227, 161), (211, 242, 209)], up: (148, 226, 213), fps: (249, 226, 175), time: (205, 214, 244),
+    },
+    // electric blue with a yellow accent
+    Theme {
+        name: "cobalt", bg: (5, 10, 28), panel: (12, 21, 48), text: (241, 245, 255), muted: (169, 183, 218), dim: (119, 135, 178),
+        cpu: [(59, 130, 246), (147, 197, 253)], gpu: [(250, 204, 21), (254, 240, 138)], ram: [(96, 165, 250), (191, 219, 254)],
+        ssd: [(250, 204, 21), (254, 240, 138)], net: [(56, 189, 248), (186, 230, 253)], up: (147, 197, 253), fps: (250, 204, 21), time: (241, 245, 255),
+    },
+    // soft green, cream and clay on dark moss
+    Theme {
+        name: "matcha", bg: (16, 20, 15), panel: (26, 33, 25), text: (241, 243, 230), muted: (179, 189, 164), dim: (133, 145, 122),
+        cpu: [(163, 197, 133), (213, 230, 194)], gpu: [(232, 217, 168), (246, 239, 214)], ram: [(216, 164, 143), (239, 211, 200)],
+        ssd: [(201, 178, 124), (232, 219, 185)], net: [(127, 182, 154), (191, 220, 205)], up: (232, 217, 168), fps: (213, 230, 194), time: (241, 243, 230),
+    },
 ];
 
 /// How the panels are drawn.
@@ -118,6 +166,14 @@ pub enum Style {
 /// Arrangement of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
+    /// A living sky (time of day, weather) over a city whose buildings are the load history.
+    Skyline,
+    /// Fields of color with huge figures.
+    Blocks,
+    /// The last two minutes as a heat map per section.
+    Heat,
+    /// Boarding passes.
+    Ticket,
     /// Airport departure board: every number on split-flap tiles.
     Board,
     /// Paper and ink: a light spec-sheet layout (Braun / Teenage Engineering).
@@ -183,13 +239,17 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const CURATED: [Layout; 13] = [Layout::Board, Layout::Studio, Layout::Pulse, Layout::Cluster, Layout::Panorama, Layout::Cinema, Layout::Axis, Layout::Ledger, Layout::Duet, Layout::Orbit, Layout::Atelier, Layout::Focus, Layout::Grid];
+    pub const CURATED: [Layout; 17] = [Layout::Skyline, Layout::Blocks, Layout::Heat, Layout::Ticket, Layout::Board, Layout::Studio, Layout::Pulse, Layout::Cluster, Layout::Panorama, Layout::Cinema, Layout::Axis, Layout::Ledger, Layout::Duet, Layout::Orbit, Layout::Atelier, Layout::Focus, Layout::Grid];
     /// The landscape designs (what `pro_layout = all` rotates through).
-    pub const ALL: [Layout; 29] = [Layout::Board, Layout::Studio, Layout::Pulse, Layout::Cluster, Layout::Panorama, Layout::Cinema, Layout::Axis, Layout::Ledger, Layout::Duet, Layout::Orbit, Layout::Atelier, Layout::Focus, Layout::Grid, Layout::Stack, Layout::Mosaic, Layout::Mixer, Layout::Chart, Layout::Player, Layout::Tint, Layout::Glass, Layout::Gauge, Layout::Swiss, Layout::Classic, Layout::Cockpit, Layout::Bento, Layout::Terminal, Layout::Chamfer, Layout::Rings, Layout::Dots];
+    pub const ALL: [Layout; 33] = [Layout::Skyline, Layout::Blocks, Layout::Heat, Layout::Ticket, Layout::Board, Layout::Studio, Layout::Pulse, Layout::Cluster, Layout::Panorama, Layout::Cinema, Layout::Axis, Layout::Ledger, Layout::Duet, Layout::Orbit, Layout::Atelier, Layout::Focus, Layout::Grid, Layout::Stack, Layout::Mosaic, Layout::Mixer, Layout::Chart, Layout::Player, Layout::Tint, Layout::Glass, Layout::Gauge, Layout::Swiss, Layout::Classic, Layout::Cockpit, Layout::Bento, Layout::Terminal, Layout::Chamfer, Layout::Rings, Layout::Dots];
     /// The portrait designs (screen mounted vertically; `pro_layout = portrait`).
     pub const PORTRAIT: [Layout; 5] = [Layout::Lock, Layout::Equalizer, Layout::Receipt, Layout::Synthwave, Layout::Blueprint];
     pub fn name(self) -> &'static str {
         match self {
+            Layout::Skyline => "skyline",
+            Layout::Blocks => "blocks",
+            Layout::Heat => "heat",
+            Layout::Ticket => "ticket",
             Layout::Board => "board",
             Layout::Studio => "studio",
             Layout::Pulse => "pulse",
@@ -228,7 +288,7 @@ impl Layout {
     }
     /// The clean collection, drawn with Inter.
     pub fn clean(self) -> bool {
-        matches!(self, Layout::Board | Layout::Studio | Layout::Pulse | Layout::Cluster | Layout::Panorama | Layout::Cinema | Layout::Axis | Layout::Ledger | Layout::Duet | Layout::Orbit | Layout::Atelier | Layout::Focus | Layout::Grid | Layout::Tint | Layout::Glass | Layout::Gauge | Layout::Stack | Layout::Mosaic | Layout::Mixer | Layout::Chart | Layout::Player)
+        matches!(self, Layout::Skyline | Layout::Blocks | Layout::Heat | Layout::Ticket | Layout::Board | Layout::Studio | Layout::Pulse | Layout::Cluster | Layout::Panorama | Layout::Cinema | Layout::Axis | Layout::Ledger | Layout::Duet | Layout::Orbit | Layout::Atelier | Layout::Focus | Layout::Grid | Layout::Tint | Layout::Glass | Layout::Gauge | Layout::Stack | Layout::Mosaic | Layout::Mixer | Layout::Chart | Layout::Player)
     }
     /// Drawn on a 462 x 1920 canvas and turned 90 degrees onto the panel.
     pub fn portrait(self) -> bool {
@@ -390,7 +450,14 @@ fn parse_time_range(key: &str, v: &str) -> anyhow::Result<(u32, u32)> {
 pub fn parse(file: &ConfigFile) -> anyhow::Result<Settings> {
     let mut s = Settings::default();
     s.gpu_fan_sensor = file.get("pro_gpu_fan_sensor").unwrap_or("").trim().to_string();
-    s.amd_adapter = file.get("pro_amd_adapter").unwrap_or("").trim().to_string();
+    s.amd_adapter = file
+        .get("pro_gpu")
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| file.get("pro_amd_adapter"))
+        .map(|v| v.trim())
+        .filter(|v| !v.eq_ignore_ascii_case("auto"))
+        .unwrap_or("")
+        .to_string();
     s.logo = file.get("pro_logo").unwrap_or("").trim().to_string();
     s.edit_background=file.get("background").is_some_and(|v|!v.trim().is_empty());
     s.edit_hidden=file.get("pro_edit_hidden").unwrap_or("").to_string();
@@ -668,6 +735,9 @@ pub struct ProScreen {
     logo: (String, Option<Cover>),
     /// Layout / colors drawn last, and the frame they made: a change cross-fades from it.
     look: String,
+    /// The last drawn screen already put on the background, while that never changes.
+    flat: Vec<u8>,
+    pub static_background: bool,
     fade: Option<(Vec<u8>, Instant)>,
     /// Titles too long for their box, scrolled on every frame, and since when.
     marquees: Vec<MarqueeSpec>,
@@ -753,6 +823,8 @@ impl ProScreen {
             hist_ver: 0,
             cover: None,
             logo: (String::new(), None),
+            flat: Vec::new(),
+            static_background: false,
             look: String::new(),
             fade: None,
             marquees: Vec::new(),
@@ -1069,7 +1141,8 @@ impl ProScreen {
         ) + &format!("|{}", settings.clock12);
         let sig = sig + &format!("|{}|{:?}",settings.custom_enabled,(&settings.custom_widgets,&settings.edit_layout,&settings.edit_widgets,&settings.edit_hidden,settings.edit_text_scale, &settings.logo));
         let portrait = !settings.custom_enabled && layout.portrait();
-        if sig != self.sig {
+        let redrawn = sig != self.sig;
+        if redrawn {
             let (w, h) = (area.2, area.3);
             let (cw, ch) = if portrait { (h, w) } else { (w, h) };
             if self.layer.w != w as usize || self.layer.h != h as usize {
@@ -1119,7 +1192,16 @@ impl ProScreen {
         }
         self.portrait = portrait;
         self.rotate_ccw = settings.rotate_ccw;
-        self.layer.composite_onto(fb, area.0, area.1);
+        let whole = self.static_background && (area.0, area.1, area.2, area.3) == (0, 0, fb.width(), fb.height());
+        if whole && !redrawn && self.flat.len() == fb.as_bytes().len() {
+            fb.as_bytes_mut().copy_from_slice(&self.flat);
+        } else {
+            self.layer.composite_onto(fb, area.0, area.1);
+            self.flat.clear();
+            if whole {
+                self.flat.extend_from_slice(fb.as_bytes());
+            }
+        }
         let t = self.marquee_since.elapsed().as_secs_f32();
         for m in &self.marquees {
             paint_marquee(fb, area.0, area.1, m, self.marquee_k, t);
@@ -1551,7 +1633,7 @@ fn capsule(p: &mut Painter, a: (f32, f32), b: (f32, f32), r: f32, c: Rgb, alpha:
             let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
             let t = (((fx - a.0) * dx + (fy - a.1) * dy) / len2).clamp(0.0, 1.0);
             let (qx, qy) = (a.0 + dx * t, a.1 + dy * t);
-            let dist = (fx - qx).hypot(fy - qy);
+            let dist = (fx - qx).hyp(fy - qy);
             let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
             if cov > 0.0 {
                 p.layer.over(px, py, c, (alpha as f32 * cov).round() as u8);
@@ -2376,6 +2458,7 @@ thread_local! {
 }
 
 const MARQ_HOLD: f32 = 3.0;
+const MARQ_REST: f32 = 20.0;
 const MARQ_SPEED: f32 = 42.0; // px/s at k = 1
 
 fn sfw(w: W) -> crate::smooth_font::Weight {
@@ -2400,9 +2483,14 @@ fn title_line(p: &mut Painter, x: f32, base: f32, w: f32, text: &str, cap: f32, 
 
 /// (offset in px, scrolling now) for a text `tw` wide, `t` seconds after it appeared.
 fn marquee_offset(tw: f32, gap: f32, speed: f32, t: f32) -> (f32, bool) {
+    // one pass shortly after the song starts, then one every MARQ_REST seconds: every
+    // scrolled frame is a whole new picture for the panel
     let run = (tw + gap) / speed;
-    let phase = t % (MARQ_HOLD + run);
-    if phase < MARQ_HOLD { (0.0, false) } else { ((phase - MARQ_HOLD) * speed, true) }
+    if t < MARQ_HOLD {
+        return (0.0, false);
+    }
+    let phase = (t - MARQ_HOLD) % (run + MARQ_REST);
+    if phase < run { (phase * speed, true) } else { (0.0, false) }
 }
 
 /// Draws a scrolling title straight onto the frame (`ox`, `oy` = where the layer sits).
@@ -2510,19 +2598,14 @@ fn arc2(p: &mut Painter, cx: f32, cy: f32, r_out: f32, thick: f32, start: f32, s
     let end = start + sweep;
     let (sx, sy) = (cx + r_mid * rad(start).sin(), cy - r_mid * rad(start).cos());
     let (ex, ey) = (cx + r_mid * rad(end).sin(), cy - r_mid * rad(end).cos());
-    let x0 = (cx - r_out - 1.0).floor() as i32;
-    let x1 = (cx + r_out + 1.0).ceil() as i32;
-    let y0 = (cy - r_out - 1.0).floor() as i32;
-    let y1 = (cy + r_out + 1.0).ceil() as i32;
-    for py in y0..y1 {
-        for px in x0..x1 {
+    ring_pixels(cx, cy, r_in, r_out, |px, py| {
             let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
             let (dx, dy) = (fx - cx, fy - cy);
-            let d = dx.hypot(dy);
+            let d = dx.hyp(dy);
             if d > r_out + 1.0 || d < r_in - 1.0 {
-                continue;
+                return;
             }
-            let mut ang = dx.atan2(-dy).to_degrees();
+            let mut ang = dx.atan2q(-dy).to_degrees();
             if ang < 0.0 {
                 ang += 360.0;
             }
@@ -2539,14 +2622,13 @@ fn arc2(p: &mut Painter, cx: f32, cy: f32, r_out: f32, thick: f32, start: f32, s
             let inside = ((rel * arc_px) + 0.5).clamp(0.0, 1.0) * (((sweep - rel) * arc_px) + 0.5).clamp(0.0, 1.0);
             let mut cov = radial * inside;
             for (qx, qy) in [(sx, sy), (ex, ey)] {
-                cov = cov.max((cap + 0.5 - (fx - qx).hypot(fy - qy)).clamp(0.0, 1.0));
+                cov = cov.max((cap + 0.5 - (fx - qx).hyp(fy - qy)).clamp(0.0, 1.0));
             }
             if cov > 0.0 {
                 let t = (rel / sweep).clamp(0.0, 1.0);
                 p.layer.over(px, py, color(t), (alpha as f32 * cov).round() as u8);
             }
-        }
-    }
+    });
 }
 
 /// Thin horizontal bar: track + gradient fill.

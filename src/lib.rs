@@ -332,6 +332,16 @@ pub struct LyLcd {
     /// The last JPEG sent and what it was made from (pixel hash, rotation, brightness,
     /// quality): an unchanged picture is sent again without rotating and encoding it.
     last: std::sync::Mutex<Option<(u64, Rotation, u8, u8, Vec<u8>)>>,
+    scratch: std::sync::Mutex<Vec<u8>>,
+}
+
+fn brightness_table(pct: u8) -> [u8; 256] {
+    let pct = pct.min(100) as u32;
+    let mut lut = [0u8; 256];
+    for (i, v) in lut.iter_mut().enumerate() {
+        *v = ((i as u32 * pct + 50) / 100) as u8;
+    }
+    lut
 }
 
 /// A fast 64-bit hash of the pixels (only to notice an unchanged picture).
@@ -412,6 +422,7 @@ impl LyLcd {
                 ep_write,
                 ep_read,
                 last: std::sync::Mutex::new(None),
+                scratch: std::sync::Mutex::new(Vec::new()),
             });
         }
         Err(LcdError::NotFound)
@@ -566,20 +577,10 @@ impl LyLcd {
                 }
             }
         }
-        let rotated;
-        let src = if rot == Rotation::R0 {
-            fb
-        } else {
-            rotated = fb.rotated(rot);
-            &rotated
-        };
-        let dimmed;
-        let src = if handshake.brightness < 100 {
-            dimmed = src.with_brightness(handshake.brightness);
-            &dimmed
-        } else {
-            src
-        };
+        // Turned and dimmed in one pass into a buffer that is kept between frames.
+        let kept = self.scratch.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        let turned = fb.turned_into(kept, rot, handshake.brightness);
+        let src = &turned;
         // Photo/video backgrounds can exceed the firmware's 450 KB limit:
         // in that case, retry with lower quality instead of failing.
         let mut q = quality.clamp(1, 100);
@@ -587,6 +588,9 @@ impl LyLcd {
             match src.to_jpeg(q) {
                 Ok(jpeg) => {
                     let sent = self.send_frame(&jpeg);
+                    if let Ok(mut g) = self.scratch.lock() {
+                        *g = turned.pixels;
+                    }
                     if let Ok(mut last) = self.last.lock() {
                         *last = Some((key.0, key.1, key.2, key.3, jpeg));
                     }
@@ -826,23 +830,15 @@ impl Framebuffer {
     /// A copy rotated 180° (used when `Handshake::rotate_180 == true`).
     pub fn rotated_180(&self) -> Framebuffer {
         let mut out = Framebuffer::new(Resolution::new(self.width, self.height));
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let src = (((self.height - 1 - y) * self.width + (self.width - 1 - x)) * 3) as usize;
-                let dst = ((y * self.width + x) * 3) as usize;
-                out.pixels[dst..dst + 3].copy_from_slice(&self.pixels[src..src + 3]);
-            }
+        for (d, s) in out.pixels.chunks_exact_mut(3).zip(self.pixels.chunks_exact(3).rev()) {
+            d.copy_from_slice(s);
         }
         out
     }
 
     /// A copy with brightness `pct` (0-100) applied to every channel.
     pub fn with_brightness(&self, pct: u8) -> Framebuffer {
-        let pct = pct.min(100) as u32;
-        let mut lut = [0u8; 256];
-        for (i, v) in lut.iter_mut().enumerate() {
-            *v = ((i as u32 * pct + 50) / 100) as u8;
-        }
+        let lut = brightness_table(pct);
         Framebuffer {
             width: self.width,
             height: self.height,
@@ -940,6 +936,35 @@ impl Framebuffer {
     }
 
     /// A copy rotated clockwise by `rot`. For 90/270, width and height are swapped.
+    /// `rotated` + `with_brightness` in one pass, reusing `buf` as the output.
+    fn turned_into(&self, mut buf: Vec<u8>, rot: Rotation, brightness: u8) -> Framebuffer {
+        if matches!(rot, Rotation::R90 | Rotation::R270) {
+            let r = self.rotated(rot);
+            return if brightness < 100 { r.with_brightness(brightness) } else { r };
+        }
+        buf.resize(self.pixels.len(), 0);
+        let turn = rot == Rotation::R180;
+        if brightness < 100 {
+            let lut = brightness_table(brightness);
+            let copy = |(d, s): (&mut [u8], &[u8])| {
+                d[0] = lut[s[0] as usize];
+                d[1] = lut[s[1] as usize];
+                d[2] = lut[s[2] as usize];
+            };
+            if turn {
+                buf.chunks_exact_mut(3).zip(self.pixels.chunks_exact(3).rev()).for_each(copy);
+            } else {
+                buf.chunks_exact_mut(3).zip(self.pixels.chunks_exact(3)).for_each(copy);
+            }
+        } else if turn {
+            for (d, s) in buf.chunks_exact_mut(3).zip(self.pixels.chunks_exact(3).rev()) {
+                d.copy_from_slice(s);
+            }
+        } else {
+            buf.copy_from_slice(&self.pixels);
+        }
+        Framebuffer { width: self.width, height: self.height, pixels: buf }
+    }
     pub fn rotated(&self, rot: Rotation) -> Framebuffer {
         let (w, h) = (self.width as usize, self.height as usize);
         match rot {
@@ -990,6 +1015,22 @@ impl Framebuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_pass_turning_equals_the_separate_steps() {
+        let mut fb = Framebuffer::new(Resolution::new(7, 5));
+        for (i, b) in fb.pixels.iter_mut().enumerate() {
+            *b = (i * 37 % 251) as u8;
+        }
+        for rot in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for pct in [100u8, 60] {
+                let want = fb.rotated(rot).with_brightness(pct);
+                let got = fb.turned_into(vec![9; 3], rot, pct);
+                assert_eq!((want.width, want.height, want.pixels), (got.width, got.height, got.pixels));
+            }
+        }
+    }
+
 
     #[test]
     fn the_handshake_recognises_the_11_3() {

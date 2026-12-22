@@ -1,19 +1,21 @@
 """Render fixtures through the native executable; fail on any preview error."""
-import json,subprocess,sys,hashlib,os
+import json,re,subprocess,sys,hashlib,os
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 spec=json.loads((root/'design/collection.json').read_text(encoding='utf-8'))
-exe=root/'target/release'/('aperture-display.exe' if sys.platform=='win32' else 'aperture-display')
+exe=Path(os.environ.get('CARGO_TARGET_DIR',root/'target'))/'release'/('aperture-display.exe' if sys.platform=='win32' else 'aperture-display')
 out=root/'docs/img/aperture'
 out.mkdir(parents=True,exist_ok=True)
 scratch=root/'target/design-check'
 scratch.mkdir(parents=True,exist_ok=True)
-base=(root/'windows/trofeo.conf').read_text(encoding='utf-8')
+base=(root/'windows/defaults/trofeo.conf').read_text(encoding='utf-8')
 results=[]
-for layout in [l['key'] for l in spec['layouts']]+['focus','grid']:
-    for palette in spec['palettes']:
+for layout in [l['key'] for l in spec['layouts']]+['focus','grid','skyline','blocks','heat','ticket']:
+    # skyline takes its colors from the sky, not from the palette
+    for palette in (['mineral'] if layout=='skyline' else spec['palettes']):
         for state in (['music','idle','empty'] if palette=='mineral' else ['music']):
-            cfg=base.replace('pro_layout = axis',f'pro_layout = {layout}').replace('pro_theme = mineral',f'pro_theme = {palette}')
+            cfg=re.sub(r'(?m)^pro_layout = .*',f'pro_layout = {layout}',base)
+            cfg=re.sub(r'(?m)^pro_theme = .*',f'pro_theme = {palette}',cfg)
             config=scratch/f'{layout}-{palette}-{state}.conf'
             config.write_text(cfg,encoding='utf-8')
             target=out/(f'{layout}.png' if palette=='mineral' and state=='music' else f'{layout}-{palette}-{state}.png')

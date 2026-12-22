@@ -448,6 +448,69 @@ pub fn cells(s: &Settings, area: Rect) -> Vec<(TileSpec, Rect)> {
 
 // --------------------------------------------------------------------- layer
 
+/// `hypot` and `atan2` without the C library calls behind the std versions: they run for
+/// every pixel of an edge, and the Windows (GNU) build's library versions are very slow.
+pub(crate) trait Fast {
+    fn hyp(self, other: f32) -> f32;
+    fn atan2q(self, x: f32) -> f32;
+}
+
+impl Fast for f32 {
+    #[inline(always)]
+    fn hyp(self, other: f32) -> f32 {
+        (self * self + other * other).sqrt()
+    }
+
+    /// Within 0.00001 rad of `atan2`: far below a pixel on any circle of the panel.
+    #[inline]
+    fn atan2q(self, x: f32) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let (ax, ay) = (x.abs(), self.abs());
+        let (lo, hi) = (ax.min(ay), ax.max(ay));
+        if hi == 0.0 {
+            return 0.0;
+        }
+        let t = lo / hi;
+        let s = t * t;
+        let mut a = 0.002_866_226;
+        for c in [-0.016_165_737, 0.042_909_614, -0.075_289_64, 0.106_562_64, -0.142_088_99, 0.199_935_51, -0.333_331_45, 1.0f32] {
+            a = a * s + c;
+        }
+        a *= t;
+        if ay > ax {
+            a = FRAC_PI_2 - a;
+        }
+        if x < 0.0 {
+            a = PI - a;
+        }
+        if self < 0.0 { -a } else { a }
+    }
+}
+
+/// Calls `f(x, y)` for the pixels of a ring (`r_in` to `r_out`, one pixel of margin) only,
+/// not for the whole square around it.
+pub(crate) fn ring_pixels(cx: f32, cy: f32, r_in: f32, r_out: f32, mut f: impl FnMut(i32, i32)) {
+    let (ro, ri) = (r_out + 1.0, (r_in - 1.0).max(0.0));
+    for py in (cy - ro).floor() as i32..(cy + ro).ceil() as i32 {
+        let dy = py as f32 + 0.5 - cy;
+        let out2 = ro * ro - dy * dy;
+        if out2 < 0.0 {
+            continue;
+        }
+        let xo = out2.sqrt();
+        let in2 = ri * ri - dy * dy;
+        let (x0, x1) = ((cx - xo - 0.5).floor() as i32, (cx + xo + 0.5).ceil() as i32);
+        if in2 <= 1.0 {
+            (x0..x1).for_each(|px| f(px, py));
+        } else {
+            let xi = in2.sqrt();
+            let (h0, h1) = ((cx - xi + 0.5).ceil() as i32, (cx + xi - 0.5).floor() as i32);
+            (x0..h0.max(x0)).for_each(|px| f(px, py));
+            (h1.max(h0).max(x0)..x1).for_each(|px| f(px, py));
+        }
+    }
+}
+
 /// Premultiplied-RGBA picture the tiles are drawn on.
 pub struct Layer {
     pub(crate) w: usize,
@@ -461,7 +524,7 @@ impl Layer {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.px.iter_mut().for_each(|b| *b = 0);
+        self.px.fill(0);
     }
 
     /// Source-over: `rgb` (not premultiplied) at `alpha` 0-255 onto pixel (x, y).
@@ -554,7 +617,7 @@ pub(crate) fn rrect_cov(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32
     let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
     let qx = (px - cx).abs() - hx;
     let qy = (py - cy).abs() - hy;
-    let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+    let d = qx.max(0.0).hyp(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
     (0.5 - d).clamp(0.0, 1.0)
 }
 
@@ -587,6 +650,13 @@ impl Layer {
             return;
         }
         let a = alpha as u32;
+        if a == 255 {
+            let px = [rgb.0, rgb.1, rgb.2, 255];
+            for d in self.px[(y as usize * self.w + x0) * 4..(y as usize * self.w + x1) * 4].chunks_exact_mut(4) {
+                d.copy_from_slice(&px);
+            }
+            return;
+        }
         let inv = 255 - a;
         let src = [(rgb.0 as u32 * a + 127) / 255, (rgb.1 as u32 * a + 127) / 255, (rgb.2 as u32 * a + 127) / 255];
         let div255 = |v: u32| (v + 128 + ((v + 128) >> 8)) >> 8;
@@ -631,22 +701,29 @@ impl Layer {
             return;
         }
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
-        for py in (y.floor() as i32)..((y + h).ceil() as i32) {
-            for px in (x.floor() as i32)..((x + w).ceil() as i32) {
-                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-                let near_x = fx < x + r || fx > x + w - r;
-                let near_y = fy < y + r || fy > y + h - r;
-                let cov = if r > 0.0 && near_x && near_y {
-                    rrect_cov(fx, fy, x, y, w, h, r)
-                } else {
-                    // straight edges: only a fractional position makes them soft
-                    let ex = (fx - x + 0.5).min(x + w - fx + 0.5).clamp(0.0, 1.0);
-                    let ey = (fy - y + 0.5).min(y + h - fy + 0.5).clamp(0.0, 1.0);
-                    ex * ey
-                };
-                if cov > 0.0 {
-                    let t = ((fx - x) / w).clamp(0.0, 1.0);
-                    self.over(px, py, color(t), (alpha as f32 * cov).round() as u8);
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(self.w as i32));
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(self.h as i32));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // the color and the softness of the left / right edge only depend on the column
+        let cols: Vec<(Rgb, f32)> = (x0..x1)
+            .map(|px| {
+                let fx = px as f32 + 0.5;
+                (color(((fx - x) / w).clamp(0.0, 1.0)), (fx - x + 0.5).min(x + w - fx + 0.5).clamp(0.0, 1.0))
+            })
+            .collect();
+        for py in y0..y1 {
+            let fy = py as f32 + 0.5;
+            let near_y = r > 0.0 && (fy < y + r || fy > y + h - r);
+            let ey = (fy - y + 0.5).min(y + h - fy + 0.5).clamp(0.0, 1.0);
+            for (px, (c, ex)) in (x0..x1).zip(&cols) {
+                let fx = px as f32 + 0.5;
+                let cov = if near_y && (fx < x + r || fx > x + w - r) { rrect_cov(fx, fy, x, y, w, h, r) } else { ex * ey };
+                if cov >= 1.0 {
+                    self.over(px, py, *c, alpha);
+                } else if cov > 0.0 {
+                    self.over(px, py, *c, (alpha as f32 * cov).round() as u8);
                 }
             }
         }
@@ -696,20 +773,15 @@ impl Layer {
         let (ex, ey) = (cx + r_mid * sweep.sin(), cy - r_mid * sweep.cos());
         let (sx, sy) = (cx, cy - r_mid);
         let cap = thick / 2.0;
-        let x0 = (cx - r_out - 1.0).floor() as i32;
-        let x1 = (cx + r_out + 1.0).ceil() as i32;
-        let y0 = (cy - r_out - 1.0).floor() as i32;
-        let y1 = (cy + r_out + 1.0).ceil() as i32;
-        for py in y0..y1 {
-            for px in x0..x1 {
+        ring_pixels(cx, cy, r_in.min(r_mid - cap), r_out, |px, py| {
                 let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
                 let (dx, dy) = (fx - cx, fy - cy);
-                let d = dx.hypot(dy);
+                let d = dx.hyp(dy);
                 if d > r_out + 1.0 || d < r_in - 1.0 {
-                    continue;
+                    return;
                 }
                 let radial = (r_out + 0.5 - d).clamp(0.0, 1.0) * (d - r_in + 0.5).clamp(0.0, 1.0);
-                let mut ang = dx.atan2(-dy); // 0 at the top, clockwise
+                let mut ang = dx.atan2q(-dy); // 0 at the top, clockwise
                 if ang < 0.0 {
                     ang += std::f32::consts::TAU;
                 }
@@ -725,7 +797,7 @@ impl Layer {
                 };
                 if !full {
                     for (qx, qy) in [(sx, sy), (ex, ey)] {
-                        let dd = (fx - qx).hypot(fy - qy);
+                        let dd = (fx - qx).hyp(fy - qy);
                         cov = cov.max((cap + 0.5 - dd).clamp(0.0, 1.0));
                     }
                 }
@@ -733,8 +805,7 @@ impl Layer {
                     let t = if full { ang / std::f32::consts::TAU } else { a_s.clamp(0.0, sweep) / std::f32::consts::TAU };
                     self.over(px, py, color(t), (alpha as f32 * cov).round() as u8);
                 }
-            }
-        }
+        });
     }
 }
 
@@ -1651,6 +1722,42 @@ mod tests {
             fb.clear(0x08, 0x08, 0x10);
             screen.draw(&mut fb, (0, 0, w, h), &data(), ColorMode::Default, &s, &env(&eff));
             save(name, &fb);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fast_tests {
+    use super::{ring_pixels, Fast};
+
+    #[test]
+    fn atan2q_is_close_everywhere() {
+        for i in 0..3600 {
+            let a = (i as f32 / 10.0).to_radians() - std::f32::consts::PI;
+            let (y, x) = (a.sin() * 140.0, a.cos() * 140.0);
+            assert!((y.atan2q(x) - y.atan2(x)).abs() < 1e-4, "{a}");
+        }
+        assert_eq!(0f32.atan2q(0.0), 0.0);
+    }
+
+    #[test]
+    fn ring_pixels_visits_every_pixel_of_the_ring_once() {
+        let (cx, cy, ri, ro) = (60.3f32, 55.8f32, 30.0f32, 41.5f32);
+        let mut seen = vec![0u8; 130 * 130];
+        ring_pixels(cx, cy, ri, ro, |x, y| {
+            if (0..130).contains(&x) && (0..130).contains(&y) {
+                seen[(y * 130 + x) as usize] += 1;
+            }
+        });
+        for y in 0..130 {
+            for x in 0..130 {
+                let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                let n = seen[y * 130 + x];
+                assert!(n <= 1);
+                if d > ri - 0.9 && d < ro + 0.9 {
+                    assert_eq!(n, 1, "{x},{y}");
+                }
+            }
         }
     }
 }

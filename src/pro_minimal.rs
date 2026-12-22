@@ -6,6 +6,8 @@ use super::*;
 mod collection;
 #[path = "pro_creative.rs"]
 mod creative;
+#[path = "pro_scenes.rs"]
+mod scenes;
 
 type Hist<'a> = (&'a VecDeque<f32>, &'a VecDeque<f32>, &'a VecDeque<f32>);
 
@@ -717,7 +719,9 @@ fn weather_in(p: &mut Painter, r: R, v: &Vm, ink: &Ink, k: f32) {
     let tall = h >= 230.0 * k;
     let s = if tall { 60.0 } else if h >= 180.0 * k { 52.0 } else { 46.0 } * k;
     let tcap = if tall { 52.0 } else if h >= 180.0 * k { 44.0 } else { 34.0 } * k;
-    let base = y + pd + s / 2.0 + tcap / 2.0;
+    // the small tile has little height: use its padding to keep the two rows apart
+    let lift = if h < 180.0 * k { (7.0 * k).min(pd / 3.0) } else { 0.0 };
+    let base = y + pd - lift + s / 2.0 + tcap / 2.0;
     weather_icon(p, x + pd - 4.0 * k, base - tcap / 2.0 - s / 2.0, s, wx.icon, wx.night);
     let tx = x + pd + s + 8.0 * k;
     let tw = p.text(tx, base, &wx.temp, tcap, W::Regular, ink.text, 255);
@@ -770,8 +774,8 @@ fn weather_in(p: &mut Painter, r: R, v: &Vm, ink: &Ink, k: f32) {
         let city = ellipsize(p, &wx.city, c2, W::Regular, room);
         p.text(cx, top + c1 + 7.0 * k + c2, &city, c2, W::Regular, ink.muted, 255);
     }
-    let vcap = if h >= 180.0 * k { 30.0 } else { 26.0 } * k;
-    wx_days(p, x + pd, y + h - pd - kv_h(12.5 * k, vcap, k), w - 2.0 * pd, v, 12.5 * k, vcap, ink, k);
+    let vcap = 26.0 * k;
+    wx_days(p, x + pd, y + h - pd + lift * 0.6 - kv_h(12.5 * k, vcap, k), w - 2.0 * pd, v, 12.5 * k, vcap, ink, k);
 }
 
 fn music_tile(p: &mut Painter, r: R, d: &Data, cover: Option<&Cover>, ink: &Ink, k: f32) {
@@ -1355,6 +1359,7 @@ fn player(p: &mut Painter, w: f32, h: f32, sc: &Scale, d: &Data, v: &Vm, hist: H
 pub(super) fn paint(layout: Layout, p: &mut Painter, w: f32, h: f32, sc: &Scale, d: &Data, v: &Vm, hist: Hist, cover: Option<&Cover>) -> bool {
     if collection::paint(layout,p,w,h,sc,d,v,hist,cover) { return true; }
     if creative::paint(layout, p, w, h, sc, d, v, hist, cover) { return true; }
+    if scenes::paint(layout, p, w, h, sc, d, v, hist, cover) { return true; }
     match layout {
         Layout::Swiss => swiss(p, w, h, sc, d, v, cover),
         Layout::Grid => board(p, w, h, sc, d, v, hist, cover, Skin::Grid),
